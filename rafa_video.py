@@ -65,9 +65,23 @@ _BLOQUEO_ES_RE = re.compile(
     r"crías?|muchach[oa]s?|imberbes?)\b", re.I)
 
 
+# En los textos POSITIVOS tampoco entran mujeres ni rasgos femeninos: el trabajo es solo entre hombres adultos
+# (Rafa, 16/11: el WF 8 metio a una mujer que mutaba). No se aplica a los negativos, que si los nombran.
+_FEMENINO_RE = re.compile(
+    r"\b(wom[ae]n|females?|feminine|girls?|lad(?:y|ies)|breasts?|boobs?|vaginas?|pussy|"
+    r"mujer(es)?|chicas?|femenin[oa]s?|tetas?|pechos femeninos)\b", re.I)
+
+
 def terminos_bloqueados(text: str) -> List[str]:
     t = text or ""
-    return sorted(set(rps.terminos_bloqueados(t)) | {m.group(0).lower() for m in _BLOQUEO_ES_RE.finditer(t)})
+    return sorted(set(rps.terminos_bloqueados(t)) | {m.group(0).lower() for m in _BLOQUEO_ES_RE.finditer(t)}
+                  | {m.group(0).lower() for m in _FEMENINO_RE.finditer(t)})
+
+
+# Negativo fijo de adultos y solo hombres: siempre va en negative_video. A CFG 1 solo actua con NAG.
+NEG_ADULTOS = ("young, teen, teenager, adolescent, child, kid, boy, girl, youthful face, baby face, "
+               "smooth hairless face, woman, female, feminine, breasts, vagina, long hair, wig, "
+               "new person, extra person, new face, face appearing")
 
 
 # ============================================================
@@ -120,6 +134,7 @@ def opciones(sub: str, defecto: str) -> List[str]:
 SYSTEM_CORE = """You write the prompts that animate a still image into a short video clip, plus the sound for that clip, for Rafa's adult, photorealistic, explicit work between adult men.
 
 ABSOLUTE SAFETY RULE (non-negotiable): NEVER write "young", "younger", "youth", "teen", "boy" or any variant. Every person is an adult man. Use "man", "adult man", "mature man".
+MEN ONLY: there are no women in this work. In the video and audio prompts never write "woman", "female", "girl", "feminine", "lady", "breasts" or any female anatomy; for a man's chest write "chest" or "pecs".
 
 Adult content: explicit sex between adults is a normal part of this work; name acts and anatomy directly when the NSFW level asks for it. No euphemisms, no moralising.
 
@@ -223,7 +238,20 @@ def montar_negative(base_neg: str, extra: str, grupo: bool) -> str:
     if grupo and WAN_NEG_GRUPO in neg:
         neg = re.sub(r"[，,]?\s*" + WAN_NEG_GRUPO, "", neg).strip("，, ")
     extra = (extra or "").strip().strip(",")
-    return f"{neg}, {extra}" if neg and extra else (neg or extra)
+    neg = f"{neg}, {extra}" if neg and extra else (neg or extra)
+    vistos = {x.strip().lower() for x in re.split(r"[,，]", neg)}
+    fijos = [x for x in NEG_ADULTOS.split(", ") if x.lower() not in vistos]
+    return ", ".join([neg] + fijos) if neg else ", ".join(fijos)
+
+
+_ADULTO_RE = re.compile(r"\badult (men|man)\b", re.I)
+
+
+def anclar_adultos(t: str, grupo: bool) -> str:
+    """Anclaje positivo (a CFG 1 es lo que actua): cada prompt dice que todos son hombres adultos."""
+    if not t or _ADULTO_RE.search(t):
+        return t
+    return t.rstrip(". ") + (". All the people in the scene are adult men." if grupo else ". He is an adult man.")
 
 
 def postprocesar(data: Dict[str, Any], receta: Dict[str, Any], camara: str, con_audio: bool,
@@ -252,6 +280,7 @@ def postprocesar(data: Dict[str, Any], receta: Dict[str, Any], camara: str, con_
     grupo = personas > 1 or n_pers > 1 or bool(re.search(r"\b(men|group|three|four|five|several|others)\b", pv, re.I))
     neg_base = str(video_meta.get("negative") or WAN_NEG_DEFAULT)
     nv = montar_negative(neg_base, str(data.get("negative_extra") or ""), grupo)
+    pv = anclar_adultos(pv, grupo)
     pa = str(data.get("prompt_audio") or "").strip() if con_audio else ""
     na = ""
     if con_audio:
@@ -264,12 +293,12 @@ def postprocesar(data: Dict[str, Any], receta: Dict[str, Any], camara: str, con_
     if nw and (nw < 20 or nw > 140):
         avisos.append(f"Prompt de video de {nw} palabras (lo esperado, 40-90).")
     segs = data.get("segmentos") if isinstance(data.get("segmentos"), list) else []
-    segs = [fijar(str(x).strip()) for x in segs if str(x).strip()]
+    segs = [anclar_adultos(fijar(str(x).strip()), grupo) for x in segs if str(x).strip()]
     for i, t in enumerate(segs, 1):
         m = re.search(r"\b(surround\w*|crowd|others|someone|somebody|another man (?:enters|approaches|arrives)|approach\w* from|enters? the frame)\b", t, re.I)
         if m:
             avisos.append(f"Tramo {i}: «{m.group(0)}» puede hacer aparecer gente o caras nuevas. Revisalo.")
-    bloqueados = terminos_bloqueados(" ".join([pv, nv, pa, na] + segs))
+    bloqueados = terminos_bloqueados(" ".join([pv, pa] + segs))  # solo positivos: los negativos los nombran a proposito
     return {"segmentos": segs or ([pv] if pv else []), "prompt_video": pv, "negative_video": nv, "prompt_audio": pa, "negative_audio": na,
             "accion_vista": str(data.get("accion_vista") or "").strip(),
             "razonamiento": str(data.get("razonamiento") or "").strip(),
@@ -479,6 +508,7 @@ class RafaPromptVideo:
             raise RuntimeError("Prompt bloqueado (regla del project): contiene "
                                + ", ".join(res["bloqueados"]) + ". No se emite.")
         avisos = prep["avisos"] + res["avisos"]
+        registrar_prompts(prep["receta"], seed, res, avisos)
         partes = []
         if avisos:
             partes.append("AVISOS:\n" + "\n".join("- " + a for a in avisos))
@@ -523,6 +553,27 @@ class RafaElegirTramo:
 
 
 TEXTO_REFINADO = "Sharp phone photograph, natural skin texture."
+
+
+def registrar_prompts(receta: Dict[str, Any], seed: Any, res: Dict[str, Any], avisos: List[str]) -> Optional[str]:
+    """Apunta cada salida de «Prompt de video» en <recetas>/prompt_video.jsonl (el WF 8 no las guardaba)."""
+    import time
+    fila = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "imagen": (receta or {}).get("archivo", ""), "seed": seed,
+            "segmentos": res.get("segmentos"), "prompt_video": res.get("prompt_video"),
+            "negative_video": res.get("negative_video"), "prompt_audio": res.get("prompt_audio"),
+            "negative_audio": res.get("negative_audio"), "accion_vista": res.get("accion_vista"), "avisos": avisos}
+    for i, t in enumerate(res.get("segmentos") or [], 1):
+        print(f"{LOG} tramo {i}: {t}")
+    try:
+        d = rr.recetas_dir()
+        os.makedirs(d, exist_ok=True)
+        ruta = os.path.join(d, "prompt_video.jsonl")
+        with open(ruta, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(fila, ensure_ascii=False) + "\n")
+        return ruta
+    except Exception as e:
+        print(f"{LOG} no pude registrar los prompts: {e}")
+        return None
 
 
 def refinado_krea(receta: Any) -> Tuple[str, List[Tuple[str, float]]]:

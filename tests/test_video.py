@@ -110,7 +110,11 @@ check(rv.terminos_bloqueados("un chaval") == ["chaval"], "bloqueo ES")
 check("young" in rv.terminos_bloqueados("young man"), "bloqueo EN")
 
 neg = rv.montar_negative(rv.WAN_NEG_DEFAULT, "woman, breasts", grupo=True)
-check(rv.WAN_NEG_GRUPO not in neg and neg.endswith("woman, breasts"), neg)
+check(rv.WAN_NEG_GRUPO not in neg and "woman, breasts, young" in neg and neg.count("woman") == 1, neg)
+check(all(x in neg for x in ("teen", "girl", "feminine", "new face")), "negativo de adultos fijo")
+check(rv.terminos_bloqueados("a woman with breasts") == ["breasts", "woman"], "femenino bloqueado en positivos")
+check(rv.anclar_adultos("Two men kiss.", True).endswith("All the people in the scene are adult men."), "anclaje grupo")
+check(rv.anclar_adultos("An adult man smiles.", False) == "An adult man smiles.", "anclaje ya presente")
 neg = rv.montar_negative(rv.WAN_NEG_DEFAULT, "", grupo=False)
 check(rv.WAN_NEG_GRUPO in neg, "solo: se queda")
 
@@ -144,6 +148,9 @@ def run(replies, **over):
 out, fake = run([J(PV, "woman", "skin slapping, heavy breathing, male moans", "female voice")])
 pv, nv, pa, na, raz, segs = out
 check(json.loads(segs) == [pv], segs)
+check("adult men" in pv, "anclaje en el prompt: " + pv)
+regs = [json.loads(l) for l in open(os.path.join(REG_DIR, "prompt_video.jsonl"))]
+check(regs and regs[-1]["prompt_video"] == pv and "young" in regs[-1]["negative_video"], "registro de prompts")
 check(pv.endswith("No zoom.") or "static camera" in pv.lower(), "camara fija anadida: " + pv)
 check("woman" in nv and rv.WAN_NEG_GRUPO not in nv, nv)  # 2 personajes -> grupo
 check(pa.startswith("skin") and na.startswith("music") and na.count("female voice") == 1, na)
@@ -185,7 +192,7 @@ open(os.path.join(PERF, "audio", "mmaudio.md"), "w").write("---\nnegative: music
 out, fake = run([J(PV, "woman", "moans", "music, speech")])
 s = fake.calls[0]["system"][0]["text"]
 check("REGLAS DEL PERFIL" in s and "Historial" not in s and "AUDIO DEL PERFIL" in s, s[:200])
-check(out[1] == "NEGBASE, woman" and out[3] == "music, speech", out)
+check(out[1].startswith("NEGBASE, woman, young") and out[3] == "music, speech", out)
 check(rv.opciones("video", "x") == ["wan22_i2v"], "opciones")
 
 # imagen -> base64 en el mensaje
