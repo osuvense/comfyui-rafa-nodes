@@ -6,11 +6,11 @@ Hoy hace:
   - Galeria de lo ultimo generado (carpeta de salidas del espejo del ICY).
   - Abrir una imagen: su receta (rafa_receta) - escena, prompt, personajes.
   - «Preparar video» SIN GPU: el prompt de video y el de audio con la misma logica del nodo Prompt de video
-    (Claude mira la imagen y la receta). Uno o varios tramos.
+    (Claude mira la imagen y la receta). Uno o varios tramos (varios = video largo).
   - «Animar» contra un ComfyUI (el pod): sube la imagen y lanza el WF de animar con el prompt ya escrito
     (inyeccion como el bot v2; el nodo de Claude no va dentro del grafo). Estado del trabajo.
 Lo que se actualiza solo: perfiles (lee perfiles_prompt/ del Mac), nodos (importa el repo; boton «actualizar» =
-git pull + recarga), workflows (plantillas en app/plantillas/).
+git pull + recarga), workflows (rafa_video_grafos.py, el mismo grafo que los WF 7/8).
 
 Arranque:  RAFA_SALIDAS="/Volumes/ICY BOX/ComfyUI/Outputs" RAFA_PERFILES_DIR=".../perfiles_prompt" \
            ANTHROPIC_API_KEY=... python3 -m uvicorn app.servidor:app --host 0.0.0.0 --port 8765
@@ -32,6 +32,7 @@ sys.path.insert(0, RAIZ)
 import rafa_prompt_studio as rps  # noqa: E402
 import rafa_receta as rr  # noqa: E402
 import rafa_video as rv  # noqa: E402
+import rafa_video_grafos as RG  # noqa: E402
 
 try:
     from fastapi import FastAPI, HTTPException
@@ -205,21 +206,16 @@ def subir_imagen(rel: str) -> str:
     return r["name"]
 
 
-def plantilla(nombre: str) -> Dict[str, Any]:
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "plantillas", nombre + ".json")) as fh:
-        return json.load(fh)
-
-
-def grafo_animar(imagen_input: str, prep: Dict[str, Any], seed: int = 42, w: int = 480, h: int = 832) -> Dict[str, Any]:
-    """WF de animar SIN el nodo de Claude: el prompt ya viene escrito (como el bot v2)."""
-    g = plantilla("animar")
-    g["8"]["inputs"]["image"] = imagen_input
-    g["10"]["inputs"].update({"width": w, "height": h})
-    g["101"]["inputs"].update({"width": w, "height": h})
-    g["100"]["inputs"]["text"] = prep["prompt_video"]
-    g["12"]["inputs"]["text"] = prep["negative_video"]
-    g["92"]["inputs"].update({"prompt": prep["prompt_audio"], "negative_prompt": prep["negative_audio"], "seed": seed})
-    g["102"]["inputs"]["seed"] = seed
+def grafo_animar(imagen_input: str, prep: Dict[str, Any], seed: int = 42, w: int = 480, h: int = 832,
+                 receta_json: str = "", refinar: float = RG.REFINAR_DEFECTO) -> Dict[str, Any]:
+    """WF de animar SIN el nodo de Claude: el prompt ya viene escrito (como el bot v2). Con varios tramos, video
+    largo con la receta ganadora del 08/11 (mismo grafo que el WF 8, rafa_video_grafos.py)."""
+    tramos = [str(t) for t in (prep.get("segmentos") or []) if str(t).strip()]
+    prompts = tramos if len(tramos) > 1 else [prep["prompt_video"]]
+    g = {"8": {"class_type": "LoadImage", "inputs": {"image": imagen_input}, "_meta": {"title": "Imagen (la sube la app)"}}}
+    RG.grafo_video(g, ["8", 0], prompts, prep["negative_video"], prep.get("prompt_audio", ""),
+                   prep.get("negative_audio", ""), receta_json, seed=seed, w=w, h=h, refinar=refinar,
+                   prefijo="video/largo" if len(prompts) > 1 else "video/animar")
     return g
 
 
@@ -235,7 +231,11 @@ def animar(rel: str, prep: Dict[str, Any], seed: int = 42) -> Dict[str, Any]:
                 w, h = (832, 480)
     except Exception:
         pass
-    g = grafo_animar(nombre, prep, seed, w, h)
+    try:
+        rec = json.dumps(receta(rel), ensure_ascii=False)
+    except Exception:
+        rec = ""
+    g = grafo_animar(nombre, prep, seed, w, h, rec)
     r = _req(comfy_url() + "/prompt", json.dumps({"prompt": g}).encode(), {"Content-Type": "application/json"})
     pid = r["prompt_id"]
     estado = _leer_estado()
@@ -272,7 +272,7 @@ def _guardar_estado(e: Dict[str, Any]) -> None:
 def actualizar_nodos() -> str:
     """git pull del repo y recarga de los modulos (perfiles: se leen en cada llamada, no hace falta)."""
     out = subprocess.run(["git", "-C", RAIZ, "pull", "--ff-only"], capture_output=True, text=True)
-    for m in (rps, rr, rv):
+    for m in (rps, rr, rv, RG):
         importlib.reload(m)
     return (out.stdout + out.stderr).strip()
 

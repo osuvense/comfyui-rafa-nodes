@@ -522,8 +522,61 @@ class RafaElegirTramo:
         return (elegir_tramo(segmentos, numero),)
 
 
+TEXTO_REFINADO = "Sharp phone photograph, natural skin texture."
+
+
+def refinado_krea(receta: Any) -> Tuple[str, List[Tuple[str, float]]]:
+    """Texto y LoRAs (solo Krea2/, fuerza > 0) para refinar el ultimo fotograma con Krea 2 (receta ganadora del 08/11)."""
+    rec = leer_receta_input(receta)
+    aperturas = []
+    for c in rec.get("personajes") or []:
+        try:
+            aperturas.append(rps.apertura(rps.load_personaje(c)))
+        except Exception:
+            pass
+    loras = []
+    for l in rec.get("loras") or []:
+        nombre = str(l.get("lora", ""))
+        try:
+            f = float(l.get("fuerza") or 0)
+        except (TypeError, ValueError):
+            f = 0.0
+        if nombre.startswith("Krea2/") and f > 0:
+            loras.append((nombre, f))
+    texto = ("; ".join(aperturas) + ". " if aperturas else "") + TEXTO_REFINADO
+    return texto, loras
+
+
+class RafaLorasReceta:
+    """Pone al modelo de Krea 2 los LoRAs Krea2 de la receta y da el texto de los personajes (refinado entre tramos)."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"model": ("MODEL",), "receta": ("STRING", {"forceInput": True})}}
+
+    RETURN_TYPES = ("MODEL", "STRING")
+    RETURN_NAMES = ("model", "texto")
+    FUNCTION = "aplicar"
+    CATEGORY = "rafa/video"
+
+    def aplicar(self, model, receta):
+        import comfy.sd
+        import comfy.utils
+        import folder_paths
+        texto, loras = refinado_krea(receta)
+        for nombre, f in loras:
+            ruta = folder_paths.get_full_path("loras", nombre)
+            if not ruta:
+                print("[RafaLorasReceta] no encuentro el LoRA", nombre, "- sigo sin él")
+                continue
+            model, _ = comfy.sd.load_lora_for_models(model, None, comfy.utils.load_torch_file(ruta, safe_load=True), f, 0)
+        print("[RafaLorasReceta]", texto, "| LoRAs", loras)
+        return (model, texto)
+
+
 NODE_CLASS_MAPPINGS = {"RafaCargarReceta": RafaCargarReceta, "RafaPromptVideo": RafaPromptVideo,
-                       "RafaElegirTramo": RafaElegirTramo}
+                       "RafaElegirTramo": RafaElegirTramo, "RafaLorasReceta": RafaLorasReceta}
 NODE_DISPLAY_NAME_MAPPINGS = {"RafaCargarReceta": "Cargar imagen con receta (Rafa)",
                               "RafaPromptVideo": "Prompt de vídeo (Rafa)",
-                              "RafaElegirTramo": "Elegir tramo (Rafa)"}
+                              "RafaElegirTramo": "Elegir tramo (Rafa)",
+                              "RafaLorasReceta": "Refinado Krea: LoRAs de la receta (Rafa)"}

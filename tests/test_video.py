@@ -239,4 +239,17 @@ check(rv.elegir_tramo(json.dumps(["a", "b", "c"]), 2) == "b", "tramo 2")
 check(rv.elegir_tramo(json.dumps(["a", "b"]), 5) == "b", "tramo de mas -> ultimo")
 check(rv.RafaElegirTramo().elegir(json.dumps(["x"]), 1) == ("x",), "nodo tramo")
 
+# Refinado Krea entre tramos (receta ganadora del 08/11)
+t, ls = rv.refinado_krea(json.dumps({"personajes": ["alfa"], "loras": [
+    {"lora": "Krea2/alfa.safetensors", "fuerza": 0.9}, {"lora": "Krea2/off.safetensors", "fuerza": 0},
+    {"lora": "Klein/alfa.safetensors", "fuerza": 1.0}]}))
+check(ls == [("Krea2/alfa.safetensors", 0.9)], ls)
+check(t.startswith(rps.apertura(rps.load_personaje("alfa"))) and t.endswith(rv.TEXTO_REFINADO), t)
+check(rv.refinado_krea("") == (rv.TEXTO_REFINADO, []), "sin receta")
+import rafa_video_grafos as RG
+g = RG.grafo_video({"8": {"class_type": "LoadImage", "inputs": {"image": "x.png"}}}, ["8", 0], ["a", "b"], "neg", refinar=0)
+check("60" not in g and g["121"]["inputs"]["start_image"] == ["104", 0] and not RG.enlaces_rotos(g), "sin refinado")
+g = RG.grafo_video({"8": {"class_type": "LoadImage", "inputs": {"image": "x.png"}}}, ["8", 0], ["a", "b"], "neg", clip="ultimo", con_audio=False)
+check(g["121"]["inputs"]["clip_vision_output"] == ["128", 0] and "92" not in g and not RG.enlaces_rotos(g), "clip ultimo, sin audio")
+
 print(f"OK {OK}")

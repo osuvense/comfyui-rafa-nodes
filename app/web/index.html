@@ -41,7 +41,7 @@ pre{white-space:pre-wrap;font-size:13px;color:#ccc;background:#161616;padding:8p
       <div><label>Cámara</label><select id="cam"><option>fija</option><option>auto</option><option>push-in lento</option><option>paneo lento</option><option>mano</option></select></div>
     </div>
     <p><button onclick="preparar()" id="bPrep">Preparar vídeo (sin GPU)</button></p>
-    <label>Prompt de vídeo (editable)</label><textarea id="pv" rows="5"></textarea>
+    <label id="lpv">Prompt de vídeo (editable)</label><textarea id="pv" rows="5"></textarea>
     <label>Prompt de audio (editable)</label><textarea id="pa" rows="2"></textarea>
     <pre id="raz"></pre>
     <p><button onclick="animar()" id="bAnim" disabled>Animar en el pod</button> <span id="estado"></span></p>
@@ -80,13 +80,19 @@ async function preparar() {
   $('bPrep').disabled = true; $('raz').textContent = 'Pidiendo a Claude…';
   try { prep = await api('/api/preparar_video', {method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({rel: actual, movimiento: $('mov').value, segmentos: +$('seg').value, intensidad: $('int').value, camara: $('cam').value})});
-    $('pv').value = prep.prompt_video; $('pa').value = prep.prompt_audio; $('raz').textContent = prep.razonamiento + (prep.segmentos.length > 1 ? '\n\nTRAMOS:\n' + prep.segmentos.map((s, i) => (i + 1) + '. ' + s).join('\n') : '');
+    const largo = prep.segmentos.length > 1;
+    $('lpv').textContent = largo ? 'Tramos del vídeo largo (editables; separados por ---)' : 'Prompt de vídeo (editable)';
+    $('pv').rows = largo ? 12 : 5;
+    $('pv').value = largo ? prep.segmentos.join('\n\n---\n\n') : prep.prompt_video; $('pa').value = prep.prompt_audio;
+    $('raz').textContent = prep.razonamiento + (largo ? '\n\nVídeo largo: ' + prep.segmentos.length + ' tramos encadenados por el último fotograma, refinado con Krea entre tramos.' : '');
     $('bAnim').disabled = false;
   } catch (e) { $('raz').textContent = 'Error: ' + e.message; }
   $('bPrep').disabled = false;
 }
 async function animar() {
-  prep.prompt_video = $('pv').value; prep.prompt_audio = $('pa').value; $('bAnim').disabled = true; $('estado').textContent = 'enviando…';
+  if (prep.segmentos.length > 1) prep.segmentos = $('pv').value.split(/\n\s*-{3,}\s*\n/).map(t => t.trim()).filter(Boolean);
+  else prep.prompt_video = $('pv').value;
+  prep.prompt_audio = $('pa').value; $('bAnim').disabled = true; $('estado').textContent = 'enviando…';
   try { const r = await api('/api/animar', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({rel: actual, prep})});
     vigilar(r.prompt_id);
   } catch (e) { $('estado').textContent = 'Error: ' + e.message; $('bAnim').disabled = false; }
