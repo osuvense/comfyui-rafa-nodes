@@ -9,6 +9,9 @@ import tempfile
 import types
 import importlib.util
 
+# El registro de recetas de los tests va a una carpeta temporal, nunca a _recetas/ del repo.
+os.environ.setdefault("RAFA_RECETAS_DIR", tempfile.mkdtemp(prefix="rafa_recetas_test_"))
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("rps", os.path.join(HERE, "..", "rafa_prompt_studio.py"))
 rps = importlib.util.module_from_spec(spec)
