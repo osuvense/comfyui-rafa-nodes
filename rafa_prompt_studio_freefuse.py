@@ -181,10 +181,14 @@ def regla_papeles(pers: List[Dict[str, Any]]) -> str:
 
 
 REGLA_BASE = ("THE SCENE IS A BASE, NOT A SCRIPT: you give it its final form. Keep its spirit (the place, the "
-              "mood, the kind of act and anything clearly essential), but rework the action, poses and zones so "
-              "that it works with the men actually present and with this frame. When roles are missing, "
-              "redesign the action between the ones who are there instead of leaving someone with half of an "
-              "act.")
+              "mood, the kind of act and anything clearly essential), and adapt it to the men actually present and "
+              "to this frame. Keep every body readable: prefer acts where two men touch at one point (a mouth, a "
+              "hand, a penis, a foot) over interlocked full-body tangles; never chain three men into one act "
+              "(one penetrating while another sucks the same man) unless the scene explicitly asks for it; never "
+              "put two men in the same spot. When roles are missing, a man may simply do his own thing (watch, "
+              "touch himself) rather than being forced into contact with the others.")
+# 03/12/2026, 14:30: la primera versión pedía «rediseñar la acción entre los que están» y Claude encadenaba
+# a los tres (penetración + mamada al mismo): cuerpos fundidos y posturas aberrantes en las 7 pruebas.
 
 
 def regla_encuadre(ancho: int, alto: int, n_pers: int) -> str:
@@ -198,12 +202,13 @@ def regla_encuadre(ancho: int, alto: int, n_pers: int) -> str:
         return ""
     r = ancho / alto
     forma = "landscape (wider than tall)" if r > 1.05 else "portrait (taller than wide)" if r < 0.95 else "square"
-    txt = f"FRAME: {forma}, {ancho}x{alto}. Lay out the people for this frame. "
+    txt = f"FRAME: {forma}, {ancho}x{alto}. Use the frame to give each man his own zone, without overlapping bodies. "
     if r > 1.05:
-        txt += ("Spread the characters across the width and keep them large, so no empty band is left at the "
-                "sides or in the middle; ")
+        txt += "Place them side by side across the width (left / centre / right); "
     elif r < 0.95:
-        txt += "Stack the characters in depth (foreground / background) and keep the group compact; "
+        txt += ("Place them at different depths (one nearer the camera, one further back) and slightly apart "
+                "sideways, so no body hides or merges with another; ")
+    # 03/12/2026, 14:30: «grandes, sin huecos» y «grupo compacto» juntaban los cuerpos (fundidos en las pruebas).
     txt += (f"the image must show exactly {n_pers} named {'man' if n_pers == 1 else 'men'} plus only the "
             "unnamed people the scene explicitly asks for. Fill any spare space with the place (furniture, "
             "objects, light), never with extra people.")
