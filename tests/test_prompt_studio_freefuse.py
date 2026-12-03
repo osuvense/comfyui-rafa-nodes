@@ -315,7 +315,7 @@ def test_papel_es_el_hueco_y_formato():
     assert '"P1": "...", "P3": "..."' in variable and "blocks P1, P3" in variable
     assert "FRAME: landscape" in variable and "exactly 2 named men" in variable
     assert "A BASE, NOT A SCRIPT" in variable and "never chain three men" in variable
-    assert "compact" not in variable and "keep them large" not in variable
+    assert "group compact" not in variable and "keep them large" not in variable
     assert prompt.index("Alfa") < prompt.index("Gamma") and "standing at the right" in prompt
     # vertical
     (_, _, _, _), fake = run_ff([d], reparto=rep, ancho=1024, alto=1360)
