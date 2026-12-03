@@ -40,6 +40,7 @@ El nodo no carga LoRAs: eso sigue en la cadena de loaders.
 import os
 import re
 import json
+import time
 import hashlib
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -504,6 +505,11 @@ def extract_text(response) -> str:
     return "\n".join(parts).strip()
 
 
+# Tope de salida de Prompt Studio. 4096 se quedaba corto con 3 personajes en estilo caption y
+# Sonnet 5.5 (03/12/2026: dos respuestas cortadas a media frase). Solo se paga lo que se escribe.
+MAX_TOKENS_RESPUESTA = 16000
+
+
 def parse_json(raw: str) -> Dict[str, Any]:
     s = raw.strip()
     if s.startswith("```"):
@@ -515,8 +521,34 @@ def parse_json(raw: str) -> Dict[str, Any]:
     except json.JSONDecodeError:
         i, j = s.find("{"), s.rfind("}")
         if i >= 0 and j > i:
-            return json.loads(s[i:j + 1])
+            s = s[i:j + 1]
+            try:
+                return json.loads(s)
+            except json.JSONDecodeError:
+                # coma de más antes de } o ] (fallo típico del modelo, 03/12/2026)
+                return json.loads(re.sub(r",\s*([}\]])", r"\1", s))
         raise
+
+
+def cortada_por_longitud(msg) -> bool:
+    return getattr(msg, "stop_reason", None) == "max_tokens"
+
+
+def guardar_respuesta_fallida(raw: str, origen: str) -> str:
+    """Guarda la respuesta que no se pudo leer, para mirarla luego. Devuelve la ruta (o '')."""
+    try:
+        try:
+            import folder_paths  # ComfyUI
+            d = os.path.join(folder_paths.get_output_directory(), "_errores_json")
+        except Exception:
+            d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_errores_json")
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, time.strftime("%Y%m%d_%H%M%S") + f"_{origen}.txt")
+        with open(p, "w", encoding="utf-8") as fh:
+            fh.write(raw)
+        return p
+    except Exception:
+        return ""
 
 
 # ============================================================
@@ -697,7 +729,7 @@ class RafaPromptStudio:
         for intento in (1, 2):
             api_kwargs = dict(
                 model=model,
-                max_tokens=8192 if int(variantes) >= 3 else 4096,
+                max_tokens=MAX_TOKENS_RESPUESTA,
                 temperature=max(0.0, min(1.0, float(creatividad))),
                 system=[{"type": "text", "text": prep["stable"], "cache_control": {"type": "ephemeral"}},
                         {"type": "text", "text": prep["variable"]}],
@@ -716,7 +748,9 @@ class RafaPromptStudio:
             try:
                 data = parse_json(raw)
             except Exception as e:
-                raise RuntimeError(f"La respuesta no es JSON valido ({e}): {raw[:300]}")
+                ruta = guardar_respuesta_fallida(raw, "prompt_studio")
+                corte = " Cortada por longitud (max_tokens)." if cortada_por_longitud(msg) else ""
+                raise RuntimeError(f"La respuesta no es JSON valido ({e}).{corte} Guardada en {ruta}: {raw[:300]}")
             res = self.postprocesar(data, prep, estilo)
             faltan = [a for a in res["avisos"] if a.startswith("Falta el marcador")]
             if not res["bloqueados"] and not faltan:

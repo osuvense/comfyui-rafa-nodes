@@ -322,7 +322,7 @@ class RafaPromptStudioFreeFuse(rps.RafaPromptStudio):
         res = None
         for intento in (1, 2):
             api_kwargs = dict(
-                model=model, max_tokens=4096,
+                model=model, max_tokens=rps.MAX_TOKENS_RESPUESTA,
                 temperature=max(0.0, min(1.0, float(creatividad))),
                 system=[{"type": "text", "text": prep["stable"], "cache_control": {"type": "ephemeral"}},
                         {"type": "text", "text": prep["variable"]}],
@@ -340,13 +340,17 @@ class RafaPromptStudioFreeFuse(rps.RafaPromptStudio):
             try:
                 data = rps.parse_json(raw)
             except Exception as e:
+                corte = rps.cortada_por_longitud(msg)
                 if intento == 1:
-                    print(f"{LOG} reintento: JSON invalido ({e})")
-                    messages = messages + [{"role": "assistant", "content": raw},
-                                           {"role": "user", "content": "That was not valid JSON. Reply again "
-                                            "with ONLY the JSON object, nothing else."}]
+                    print(f"{LOG} reintento: JSON invalido ({e}){' (cortada por longitud)' if corte else ''}")
+                    aviso = ("Your reply was cut off because it was too long. Reply again with ONLY the JSON "
+                             "object and keep every text field shorter." if corte else
+                             "That was not valid JSON. Reply again with ONLY the JSON object, nothing else.")
+                    messages = messages + [{"role": "assistant", "content": raw}, {"role": "user", "content": aviso}]
                     continue
-                raise RuntimeError(f"La respuesta no es JSON valido ({e}): {raw[:300]}")
+                ruta = rps.guardar_respuesta_fallida(raw, "prompt_studio_ff")
+                raise RuntimeError(f"La respuesta no es JSON valido ({e}).{' Cortada por longitud (max_tokens).' if corte else ''}"
+                                   f" Guardada en {ruta}: {raw[:300]}")
             res = self.postprocesar_ff(data, prep, estilo)
             if not res["bloqueados"] and not res["problemas"]:
                 break

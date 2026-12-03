@@ -124,7 +124,11 @@ class FakeClient:
     def create(self, **kw):
         self.calls.append(kw)
         text = self.replies.pop(0)
+        stop = "end_turn"
+        if isinstance(text, tuple):  # (texto, stop_reason)
+            text, stop = text
         return types.SimpleNamespace(
+            stop_reason=stop,
             content=[types.SimpleNamespace(type="text", text=text)],
             usage=types.SimpleNamespace(input_tokens=10, output_tokens=5,
                                         cache_creation_input_tokens=0, cache_read_input_tokens=0))

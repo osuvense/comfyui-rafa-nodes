@@ -266,6 +266,32 @@ def test_nodo_reparto_con_elenco_y_cuantos():
     assert llamadas == [("Krea2/ALFA_000001500.safetensors", "txr_alfa", 0.9), ("g.safetensors", "txr_gamma", 1.0)]
     assert [x["personaje"] for x in json.loads(reparto)] == ["alfa", "gamma"]
 
+
+def test_parse_json_coma_de_mas():
+    assert rps.parse_json('{"a": [1, 2,], "b": {"c": 1,},}') == {"a": [1, 2], "b": {"c": 1}}
+    assert rps.parse_json('texto antes {"a": 1} y despues') == {"a": 1}
+
+
+def test_respuesta_cortada_reintenta_pidiendo_menos_y_tope_alto():
+    bueno = reply()
+    (prompt, _, _, _), fake = run_ff([(bueno[:40], "max_tokens"), bueno])
+    assert prompt and len(fake.calls) == 2
+    assert fake.calls[0]["max_tokens"] == rps.MAX_TOKENS_RESPUESTA >= 16000
+    assert "cut off" in fake.calls[1]["messages"][-1]["content"]
+
+
+def test_dos_respuestas_rotas_guardan_la_respuesta():
+    os.environ.pop("RAFA_NO_EXISTE", None)
+    try:
+        run_ff([("{\"setting\": \"a", "max_tokens"), ("{\"setting\": \"b", "max_tokens")])
+        assert False
+    except RuntimeError as e:
+        msg = str(e)
+        assert "Cortada por longitud" in msg and "Guardada en" in msg
+        ruta = msg.split("Guardada en ")[1].split(":")[0]
+        assert os.path.isfile(ruta) and open(ruta).read().startswith('{"setting": "b')
+        os.remove(ruta)
+
 if __name__ == "__main__":
     for n, f in sorted(globals().items()):
         if n.startswith("test_") and callable(f):
