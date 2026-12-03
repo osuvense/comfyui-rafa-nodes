@@ -20,6 +20,10 @@ disco local con el resto de salidas), o RAFA_IDEAS_DIR si esta definida.
 Cache: la clave son los inputs (no el historial), como un KSampler: mismos
 inputs = no llama a la API; para otra tanda, cambia el seed.
 
+'tanda' (03/12/2026): con «mantener la última» o «volver a la anterior» el nodo no
+llama a la API y devuelve esa tanda del historial, aunque cambie el reparto. Asi se
+puede seguir con una idea al cambiar de personajes.
+
 Logica en funciones sin ComfyUI (construir_peticion, parsear_ideas, ...) para que
 la reutilice la futura app.
 """
@@ -96,6 +100,30 @@ def leer_historial(path: Optional[str] = None, max_tandas: int = 50) -> List[Dic
                 except Exception:
                     pass
     return out[-max_tandas:]
+
+
+TANDA_NUEVA = "nueva"
+TANDA_MANTENER = "mantener la última"
+TANDA_ANTERIOR = "volver a la anterior"
+TANDA_OPCIONES = [TANDA_NUEVA, TANDA_MANTENER, TANDA_ANTERIOR]
+
+
+def tanda_guardada(modo: str, hist: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """La tanda del historial que pide el modo: la última o la de antes. None si no hay."""
+    atras = 2 if modo == TANDA_ANTERIOR else 1
+    validas = [t for t in hist if t.get("ideas")]
+    return validas[-atras] if len(validas) >= atras else None
+
+
+def cabecera_tanda(t: Dict[str, Any], modo: str) -> str:
+    fecha = str(t.get("fecha") or "")
+    try:
+        fecha = time.strftime("%d/%m %H:%M", time.strptime(fecha, "%Y-%m-%d %H:%M:%S"))
+    except Exception:
+        pass
+    quien = ", ".join(t.get("personajes") or []) or "sin personajes"
+    que = "la de antes" if modo == TANDA_ANTERIOR else "la última"
+    return f"(Tanda guardada, {que}: {fecha}, pedida con {quien}. No se ha llamado a Claude.)"
 
 
 def guardar_tanda(tanda: Dict[str, Any], path: Optional[str] = None) -> None:
@@ -217,6 +245,11 @@ class RafaIdeas:
                 "modelo_claude": ("STRING", {"default": "claude-sonnet-4-6"}),
                 "reparto": ("STRING", {"forceInput": True,
                                        "tooltip": "Salida 'reparto' de Reparto FreeFuse: manda sobre personaje_1-4."}),
+                "tanda": (TANDA_OPCIONES, {"default": TANDA_NUEVA,
+                                           "tooltip": "nueva = pide ideas a Claude. «mantener la última» = "
+                                                      "devuelve la última tanda guardada sin llamar a la API, "
+                                                      "aunque cambies de personajes. «volver a la anterior» = la de "
+                                                      "antes de la última (si generaste otra sin querer)."}),
             },
         }
 
@@ -230,6 +263,12 @@ class RafaIdeas:
     def IS_CHANGED(cls, peticion="", personaje_1=NINGUNO, personaje_2=NINGUNO, personaje_3=NINGUNO,
                    personaje_4=NINGUNO, cantidad=10, nsfw="", para_freefuse=True, no_repetir=True,
                    usar_estetica=True, creatividad=1.0, seed=0, a_partir_de="", modelo_claude="", **kw):
+        modo = kw.get("tanda") or TANDA_NUEVA
+        if modo != TANDA_NUEVA:
+            # Sin API: la salida solo depende de la tanda guardada que toque.
+            t = tanda_guardada(modo, leer_historial())
+            ident = (t.get("fecha"), t.get("seed"), len(t.get("ideas") or [])) if t else None
+            return hashlib.sha256(repr(("ideas_guardada", modo, ident)).encode("utf-8")).hexdigest()
         # El historial NO entra: si entrara, cada Queue volveria a llamar a la API.
         key = repr(("ideas1", peticion, personaje_1, personaje_2, personaje_3, personaje_4, int(cantidad),
                     nsfw, bool(para_freefuse), bool(no_repetir), bool(usar_estetica),
@@ -239,7 +278,15 @@ class RafaIdeas:
 
     def generar(self, peticion, personaje_1, personaje_2, personaje_3, personaje_4, cantidad, nsfw,
                 para_freefuse, no_repetir, usar_estetica, creatividad, seed, a_partir_de="", api_key="",
-                modelo_claude="claude-sonnet-4-6", reparto=""):
+                modelo_claude="claude-sonnet-4-6", reparto="", tanda=TANDA_NUEVA):
+        if tanda and tanda != TANDA_NUEVA:
+            t = tanda_guardada(tanda, leer_historial())
+            if t is None:
+                raise ValueError("Ideas: no hay tanda guardada para «" + str(tanda) + "». Pon «nueva».")
+            ideas = [{"titulo": str(x.get("titulo") or ""), "escena": str(x.get("escena") or "")}
+                     for x in t["ideas"] if str(x.get("escena") or "").strip()]
+            print(f"{LOG} tanda guardada ({tanda}): {t.get('fecha')}, {len(ideas)} ideas, sin API")
+            return (cabecera_tanda(t, tanda) + "\n\n" + formatear(ideas), [x["escena"] for x in ideas])
         if str(reparto or "").strip():
             try:
                 sel = [str(x["personaje"]) for x in json.loads(reparto) if isinstance(x, dict) and x.get("personaje")]

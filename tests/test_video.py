@@ -81,6 +81,9 @@ extra = {"52": {"class_type": "RafaElegirIdea", "inputs": {"numero": 2, "ideas":
 rec = rr.extraer_receta(grafo(g_old, extra))
 check(rec["escena"] == "ESC2" and rec["personajes"] == ["frypex", "n1ku"], rec)
 check(any("historial de Ideas" in a for a in rec["avisos"]), rec["avisos"])
+extra["9"]["inputs"].update(personaje_3="ahatly", cuantos=2)  # 03/12: el hueco 3 no entra
+rec = rr.extraer_receta(grafo(g_old, extra))
+check(rec["personajes"] == ["frypex", "n1ku"], rec)
 
 # sin registro -> escena como intencion
 rec = rr.extraer_receta(grafo(dict(STUDIO_INPUTS, seed=99)))

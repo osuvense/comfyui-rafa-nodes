@@ -419,6 +419,23 @@ class RafaFreeFuseSpans:
         return (prompt, s[0], s[1], s[2], s[3], r["fondo"], informe, ad[0], ad[1], ad[2], ad[3])
 
 
+AUTO = "auto"
+TABLA_REPARTO = "reparto.md"  # en perfiles_prompt/: personaje -> LoRA y fuerza para el hueco en «auto»
+
+
+def leer_tabla_reparto() -> Dict[str, Dict[str, Any]]:
+    """perfiles_prompt/reparto.md -> {personaje: {"lora": ..., "fuerza": ...}}. Vacío si no está."""
+    raw = rps._read(TABLA_REPARTO)
+    if not raw:
+        return {}
+    meta, _ = rps.parse_md(raw)
+    out = {}
+    for pid, v in (meta.get("personajes") or {}).items():
+        if isinstance(v, dict) and v.get("lora"):
+            out[str(pid)] = {"lora": str(v["lora"]), "fuerza": float(v.get("fuerza", 1.0))}
+    return out
+
+
 def _lista_loras() -> List[str]:
     try:
         import folder_paths
@@ -427,14 +444,25 @@ def _lista_loras() -> List[str]:
         return [NINGUNO]
 
 
-def plan_reparto(slots: List[Tuple[str, str, float]]) -> List[Dict[str, Any]]:
-    """slots = [(personaje, lora, fuerza)] x4 -> los activos, en orden (huecos compactados)."""
+def plan_reparto(slots: List[Tuple[str, str, float]], cuantos: int = MAX_FF,
+                 tabla: Dict[str, Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """slots = [(personaje, lora, fuerza)] x4 -> los activos, en orden (huecos compactados).
+    Solo cuentan los 'cuantos' primeros huecos. LoRA «auto» = LoRA y fuerza de la tabla (reparto.md)."""
+    tabla = tabla or {}
     activos = []
     for i, (pers, lora, fuerza) in enumerate(slots, 1):
+        if i > int(cuantos):
+            continue
         if not pers or pers == NINGUNO:
-            if lora and lora != NINGUNO:
+            if lora and lora not in (NINGUNO, AUTO):
                 raise ValueError(f"Reparto: el hueco {i} tiene LoRA pero no personaje.")
             continue
+        if lora == AUTO:
+            fila = tabla.get(pers) or tabla.get(str(pers).partition("/")[0])
+            if not fila:
+                raise ValueError(f"Reparto: {pers} (hueco {i}) está en «auto» pero no sale en "
+                                 f"perfiles_prompt/{TABLA_REPARTO}: añádelo allí o elige su LoRA a mano.")
+            lora, fuerza = fila["lora"], fila["fuerza"]
         if not lora or lora == NINGUNO:
             raise ValueError(f"Reparto: {pers} (hueco {i}) no tiene LoRA elegido.")
         activos.append({"personaje": pers, "lora": lora, "fuerza": float(fuerza), "adapter": adapter_de(pers)})
@@ -451,18 +479,32 @@ def plan_reparto(slots: List[Tuple[str, str, float]]) -> List[Dict[str, Any]]:
 class RafaRepartoFreeFuse:
     """Un solo sitio para elegir a los personajes: carga sus LoRAs con FreeFuseLoRALoader
     (adapter txr_<id>, mismo orden) y saca 'reparto' para Prompt Studio FreeFuse e Ideas.
-    'ninguno' en un hueco = ese personaje no entra."""
+    'ninguno' en un hueco = ese personaje no entra. 'cuantos' = solo cuentan los N primeros
+    huecos. LoRA «auto» = LoRA y fuerza de perfiles_prompt/reparto.md (la fuerza del nodo
+    solo cuenta cuando el LoRA se elige a mano)."""
 
     @classmethod
     def INPUT_TYPES(cls):
         pers = rps.personaje_options()
-        loras = _lista_loras()
+        loras = [AUTO] + _lista_loras()
         req = {"model": ("MODEL",), "clip": ("CLIP",)}
         for i in range(1, MAX_FF + 1):
             req[f"personaje_{i}"] = (pers, {"default": NINGUNO})
-            req[f"lora_{i}"] = (loras, {"default": NINGUNO})
-            req[f"fuerza_{i}"] = ("FLOAT", {"default": 1.0, "min": -2.0, "max": 3.0, "step": 0.05})
+            req[f"lora_{i}"] = (loras, {"default": AUTO,
+                                        "tooltip": "auto = el LoRA y la fuerza de perfiles_prompt/reparto.md"})
+            req[f"fuerza_{i}"] = ("FLOAT", {"default": 1.0, "min": -2.0, "max": 3.0, "step": 0.05,
+                                            "tooltip": "Solo cuenta si el LoRA se elige a mano (no en auto)."})
+        # Al final, para no descuadrar los workflows guardados (los valores van por posición).
+        req["cuantos"] = ("INT", {"default": MAX_FF, "min": 1, "max": MAX_FF,
+                                  "tooltip": "Cuántos personajes entran: los N primeros huecos. "
+                                             "Los demás se quedan elegidos para luego, pero no entran."})
         return {"required": req}
+
+    @classmethod
+    def IS_CHANGED(cls, **kw):
+        # La tabla entra en la clave: si se cambia un LoRA en reparto.md, se recarga.
+        clave = {k: v for k, v in kw.items() if k not in ("model", "clip")}
+        return hashlib.sha256(repr((sorted(clave.items()), rps._read(TABLA_REPARTO) or "")).encode("utf-8")).hexdigest()
 
     RETURN_TYPES = ("MODEL", "CLIP", "FREEFUSE_DATA", "STRING")
     RETURN_NAMES = ("model", "clip", "freefuse_data", "reparto")
@@ -472,7 +514,13 @@ class RafaRepartoFreeFuse:
     def cargar(self, model, clip, **kw):
         slots = [(kw.get(f"personaje_{i}"), kw.get(f"lora_{i}"), kw.get(f"fuerza_{i}", 1.0))
                  for i in range(1, MAX_FF + 1)]
-        activos = plan_reparto(slots)
+        activos = plan_reparto(slots, int(kw.get("cuantos", MAX_FF)), leer_tabla_reparto())
+        disponibles = _lista_loras()
+        if len(disponibles) > 1:  # en el pod; en los tests no hay folder_paths
+            for a in activos:
+                if a["lora"] not in disponibles:
+                    raise ValueError(f"Reparto: el LoRA de {a['personaje']} ({a['lora']}) no está en models/loras. "
+                                     f"Corrige perfiles_prompt/{TABLA_REPARTO} o elígelo a mano.")
         try:
             import nodes as comfy_nodes
             Loader = comfy_nodes.NODE_CLASS_MAPPINGS["FreeFuseLoRALoader"]

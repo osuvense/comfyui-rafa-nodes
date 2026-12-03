@@ -200,6 +200,77 @@ def test_reparto_manda_sobre_widgets_y_spans_dan_adapters():
     assert a != ff.RafaPromptStudioFreeFuse.IS_CHANGED(escena="x", base="basea", personaje_1="alfa", reparto=rep)
 
 
+TABLA_TEST = """---
+personajes:
+  alfa: {lora: Krea2/ALFA_000001500.safetensors, fuerza: 0.9}
+  "gamma/x": {lora: Krea2/GAMMA_X.safetensors, fuerza: 1.0}
+---
+# tabla de prueba
+"""
+
+
+def _con_tabla(txt):
+    p = os.path.join(rps.perfiles_dir(), ff.TABLA_REPARTO)
+    if txt is None:
+        if os.path.exists(p):
+            os.remove(p)
+    else:
+        open(p, "w", encoding="utf-8").write(txt)
+
+
+def test_plan_reparto_auto_y_cuantos():
+    _con_tabla(TABLA_TEST)
+    try:
+        tabla = ff.leer_tabla_reparto()
+        assert tabla["alfa"] == {"lora": "Krea2/ALFA_000001500.safetensors", "fuerza": 0.9}
+        slots = [("alfa", "auto", 1.0), ("gamma", "g.safetensors", 0.7), ("beta", "auto", 1.0), ("ninguno", "auto", 1)]
+        # cuantos=2: beta (hueco 3) no entra aunque no esté en la tabla
+        act = ff.plan_reparto(slots, 2, tabla)
+        assert [(a["personaje"], a["lora"], a["fuerza"]) for a in act] == [
+            ("alfa", "Krea2/ALFA_000001500.safetensors", 0.9), ("gamma", "g.safetensors", 0.7)]
+        assert [a["personaje"] for a in ff.plan_reparto(slots, 1, tabla)] == ["alfa"]
+        # cuantos=3: beta está en auto y no sale en la tabla -> error claro
+        try:
+            ff.plan_reparto(slots, 3, tabla)
+            assert False
+        except ValueError as e:
+            assert "beta" in str(e) and "reparto.md" in str(e)
+        # variante: busca 'gamma/x' tal cual; 'gamma/y' cae al id sin variante (no está -> error)
+        assert ff.plan_reparto([("gamma/x", "auto", 1)], 4, tabla)[0]["lora"] == "Krea2/GAMMA_X.safetensors"
+        # el comportamiento de antes no cambia (sin cuantos ni tabla)
+        assert len(ff.plan_reparto([("alfa", "a.safetensors", 1), ("gamma", "g.safetensors", 1)])) == 2
+    finally:
+        _con_tabla(None)
+
+
+def test_nodo_reparto_auto_cuantos_e_is_changed():
+    llamadas = []
+
+    class FakeLoader:
+        def load_lora(self, model, clip, lora, adapter, sm, sc, ffdata):
+            llamadas.append((lora, adapter, sm))
+            return model + 1, clip, {"adapters": []}
+
+    sys.modules["nodes"] = types.SimpleNamespace(NODE_CLASS_MAPPINGS={"FreeFuseLoRALoader": FakeLoader})
+    kw = {f"personaje_{i}": "ninguno" for i in range(1, 5)}
+    kw.update({f"lora_{i}": "auto" for i in range(1, 5)})
+    kw.update({f"fuerza_{i}": 1.0 for i in range(1, 5)})
+    kw.update(personaje_1="alfa", personaje_2="gamma", lora_2="g.safetensors", personaje_3="delta", cuantos=2)
+    _con_tabla(TABLA_TEST)
+    try:
+        assert "cuantos" in ff.RafaRepartoFreeFuse.INPUT_TYPES()["required"]
+        assert list(ff.RafaRepartoFreeFuse.INPUT_TYPES()["required"])[-1] == "cuantos"  # al final: no descuadra
+        _, _, _, reparto = ff.RafaRepartoFreeFuse().cargar(0, "clip", **kw)
+        assert llamadas == [("Krea2/ALFA_000001500.safetensors", "txr_alfa", 0.9), ("g.safetensors", "txr_gamma", 1.0)]
+        assert [x["personaje"] for x in json.loads(reparto)] == ["alfa", "gamma"]
+        a = ff.RafaRepartoFreeFuse.IS_CHANGED(**kw)
+        assert a == ff.RafaRepartoFreeFuse.IS_CHANGED(**kw)
+        assert a != ff.RafaRepartoFreeFuse.IS_CHANGED(**dict(kw, cuantos=3))
+        _con_tabla(TABLA_TEST.replace("0.9", "0.8"))
+        assert a != ff.RafaRepartoFreeFuse.IS_CHANGED(**kw)  # cambiar la tabla recarga
+    finally:
+        _con_tabla(None)
+
 if __name__ == "__main__":
     for n, f in sorted(globals().items()):
         if n.startswith("test_") and callable(f):

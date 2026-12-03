@@ -204,7 +204,8 @@ def reparto_del_grafo(grafo: Dict[str, Any], enlace: Any) -> List[str]:
     if n.get("class_type") != "RafaRepartoFreeFuse":
         return []
     ins = n.get("inputs") or {}
-    return [ins[f"personaje_{i}"] for i in range(1, 5)
+    cuantos = ins.get("cuantos") if isinstance(ins.get("cuantos"), int) else 4  # 03/12/2026: solo los N primeros
+    return [ins[f"personaje_{i}"] for i in range(1, min(4, cuantos) + 1)
             if isinstance(ins.get(f"personaje_{i}"), str) and ins[f"personaje_{i}"] != "ninguno"]
 
 

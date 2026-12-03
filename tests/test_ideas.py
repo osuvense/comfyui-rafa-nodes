@@ -118,6 +118,52 @@ def test_reparto_manda_en_ideas():
     assert "Gamma (obese man)" in u and "Alfa" not in u.split("RAFA'S REQUEST")[0]
 
 
+
+def test_tanda_mantener_y_anterior_sin_api():
+    nueva_hist()
+    run([resp(3, " A")], seed=1)
+    run([resp(2, " B")], seed=2)
+    # mantener: la última (B), sin llamar a la API aunque cambie el reparto
+    rep = json.dumps([{"personaje": "gamma", "adapter": "txr_gamma"}])
+    (texto, lista), fake = run([], tanda=ri.TANDA_MANTENER, reparto=rep, peticion="")
+    assert fake.calls == [] and texto.startswith("(Tanda guardada, la última") and len(lista) == 2
+    assert lista[0].endswith(" B") and ri.elegir(texto, 2).endswith("sitio 2 B")
+    # volver a la anterior: A
+    (texto, lista), fake = run([], tanda=ri.TANDA_ANTERIOR)
+    assert fake.calls == [] and len(lista) == 3 and lista[0].endswith(" A") and "la de antes" in texto
+    # no se escribe nada nuevo en el historial
+    assert len(ri.leer_historial()) == 2
+
+
+def test_tanda_mantener_is_changed_no_depende_del_reparto():
+    nueva_hist()
+    run([resp()], seed=1)
+    r1 = json.dumps([{"personaje": "gamma", "adapter": "txr_gamma"}])
+    r2 = json.dumps([{"personaje": "alfa", "adapter": "txr_alfa"}, {"personaje": "gamma", "adapter": "txr_gamma"}])
+    a = ri.RafaIdeas.IS_CHANGED(peticion="x", seed=1, reparto=r1, tanda=ri.TANDA_MANTENER)
+    assert a == ri.RafaIdeas.IS_CHANGED(peticion="y", seed=9, reparto=r2, tanda=ri.TANDA_MANTENER)
+    run([resp(2)], seed=2)  # otra tanda nueva -> la última cambia
+    assert a != ri.RafaIdeas.IS_CHANGED(peticion="x", seed=1, reparto=r1, tanda=ri.TANDA_MANTENER)
+    # en modo nueva, el reparto sigue contando (comportamiento de antes)
+    assert ri.RafaIdeas.IS_CHANGED(peticion="x", seed=1, reparto=r1) != ri.RafaIdeas.IS_CHANGED(
+        peticion="x", seed=1, reparto=r2)
+
+
+def test_tanda_sin_historial_da_error_claro():
+    nueva_hist()
+    try:
+        run([], tanda=ri.TANDA_MANTENER)
+        assert False
+    except ValueError as e:
+        assert "nueva" in str(e)
+    run([resp()], seed=1)
+    try:
+        run([], tanda=ri.TANDA_ANTERIOR)  # solo hay una
+        assert False
+    except ValueError:
+        pass
+    assert list(ri.RafaIdeas.INPUT_TYPES()["optional"])[-1] == "tanda"  # al final: no descuadra
+
 if __name__ == "__main__":
     for n, f in sorted(globals().items()):
         if n.startswith("test_") and callable(f):
