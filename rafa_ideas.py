@@ -235,6 +235,9 @@ class RafaIdeas:
                 "usar_estetica": ("BOOLEAN", {"default": True}),
                 "creatividad": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff,
+                                 # Explícito, como el KSampler: sin esto el frontend (migrateWidgetsValues,
+                                 # 1.49) cree que el workflow es antiguo y se come un valor al cargar (03/12/2026).
+                                 "control_after_generate": True,
                                  "tooltip": "Fijo = caché (no llama a la API). Cámbialo para otra tanda."}),
             },
             "optional": {

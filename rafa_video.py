@@ -403,6 +403,9 @@ class RafaPromptVideo:
                                       "tooltip": "Vídeo largo: cuántos clips encadenados planificar (uno por línea en 'segmentos')."}),
                 "creatividad": ("FLOAT", {"default": 0.7, "min": 0.0, "max": 1.0, "step": 0.05}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff,
+                                 # Explícito, como el KSampler: sin esto el frontend (migrateWidgetsValues,
+                                 # 1.49) cree que el workflow es antiguo y se come un valor al cargar (03/12/2026).
+                                 "control_after_generate": True,
                                  "tooltip": "Fijo = cache (no llama a la API). Cambialo para otra version."}),
             },
             "optional": {
