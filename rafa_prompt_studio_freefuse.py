@@ -420,19 +420,19 @@ class RafaFreeFuseSpans:
 
 
 AUTO = "auto"
-TABLA_REPARTO = "reparto.md"  # en perfiles_prompt/: personaje -> LoRA y fuerza para el hueco en «auto»
+MAX_ELENCO = 8  # filas del nodo Elenco
 
 
-def leer_tabla_reparto() -> Dict[str, Dict[str, Any]]:
-    """perfiles_prompt/reparto.md -> {personaje: {"lora": ..., "fuerza": ...}}. Vacío si no está."""
-    raw = rps._read(TABLA_REPARTO)
-    if not raw:
-        return {}
-    meta, _ = rps.parse_md(raw)
-    out = {}
-    for pid, v in (meta.get("personajes") or {}).items():
-        if isinstance(v, dict) and v.get("lora"):
-            out[str(pid)] = {"lora": str(v["lora"]), "fuerza": float(v.get("fuerza", 1.0))}
+def plan_elenco(filas: List[Tuple[str, str, float]]) -> Dict[str, Dict[str, Any]]:
+    """filas = [(personaje, lora, fuerza)] -> {personaje: {"lora", "fuerza"}}. Sin personaje o sin LoRA,
+    la fila no cuenta. Un personaje dos veces = error (no se sabría cuál vale)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for i, (pers, lora, fuerza) in enumerate(filas, 1):
+        if not pers or pers == NINGUNO or not lora or lora == NINGUNO:
+            continue
+        if pers in out:
+            raise ValueError(f"Elenco: {pers} está dos veces (fila {i}).")
+        out[pers] = {"lora": lora, "fuerza": float(fuerza)}
     return out
 
 
@@ -445,10 +445,10 @@ def _lista_loras() -> List[str]:
 
 
 def plan_reparto(slots: List[Tuple[str, str, float]], cuantos: int = MAX_FF,
-                 tabla: Dict[str, Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+                 elenco: Dict[str, Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     """slots = [(personaje, lora, fuerza)] x4 -> los activos, en orden (huecos compactados).
-    Solo cuentan los 'cuantos' primeros huecos. LoRA «auto» = LoRA y fuerza de la tabla (reparto.md)."""
-    tabla = tabla or {}
+    Solo cuentan los 'cuantos' primeros huecos. LoRA «auto» = LoRA y fuerza del nodo Elenco."""
+    elenco = elenco or {}
     activos = []
     for i, (pers, lora, fuerza) in enumerate(slots, 1):
         if i > int(cuantos):
@@ -458,10 +458,10 @@ def plan_reparto(slots: List[Tuple[str, str, float]], cuantos: int = MAX_FF,
                 raise ValueError(f"Reparto: el hueco {i} tiene LoRA pero no personaje.")
             continue
         if lora == AUTO:
-            fila = tabla.get(pers) or tabla.get(str(pers).partition("/")[0])
+            fila = elenco.get(pers) or elenco.get(str(pers).partition("/")[0])
             if not fila:
-                raise ValueError(f"Reparto: {pers} (hueco {i}) está en «auto» pero no sale en "
-                                 f"perfiles_prompt/{TABLA_REPARTO}: añádelo allí o elige su LoRA a mano.")
+                raise ValueError(f"Reparto: {pers} (hueco {i}) está en «auto» pero no tiene LoRA en el nodo "
+                                 f"Elenco: ponlo allí (o conecta el Elenco) o elige su LoRA a mano.")
             lora, fuerza = fila["lora"], fila["fuerza"]
         if not lora or lora == NINGUNO:
             raise ValueError(f"Reparto: {pers} (hueco {i}) no tiene LoRA elegido.")
@@ -480,8 +480,8 @@ class RafaRepartoFreeFuse:
     """Un solo sitio para elegir a los personajes: carga sus LoRAs con FreeFuseLoRALoader
     (adapter txr_<id>, mismo orden) y saca 'reparto' para Prompt Studio FreeFuse e Ideas.
     'ninguno' en un hueco = ese personaje no entra. 'cuantos' = solo cuentan los N primeros
-    huecos. LoRA «auto» = LoRA y fuerza de perfiles_prompt/reparto.md (la fuerza del nodo
-    solo cuenta cuando el LoRA se elige a mano)."""
+    huecos. LoRA «auto» = LoRA y fuerza del nodo Elenco conectado (la fuerza de aquí solo
+    cuenta cuando el LoRA se elige a mano)."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -491,20 +491,17 @@ class RafaRepartoFreeFuse:
         for i in range(1, MAX_FF + 1):
             req[f"personaje_{i}"] = (pers, {"default": NINGUNO})
             req[f"lora_{i}"] = (loras, {"default": AUTO,
-                                        "tooltip": "auto = el LoRA y la fuerza de perfiles_prompt/reparto.md"})
+                                        "tooltip": "auto = el LoRA y la fuerza que tenga en el nodo Elenco"})
             req[f"fuerza_{i}"] = ("FLOAT", {"default": 1.0, "min": -2.0, "max": 3.0, "step": 0.05,
                                             "tooltip": "Solo cuenta si el LoRA se elige a mano (no en auto)."})
         # Al final, para no descuadrar los workflows guardados (los valores van por posición).
         req["cuantos"] = ("INT", {"default": MAX_FF, "min": 1, "max": MAX_FF,
                                   "tooltip": "Cuántos personajes entran: los N primeros huecos. "
                                              "Los demás se quedan elegidos para luego, pero no entran."})
-        return {"required": req}
-
-    @classmethod
-    def IS_CHANGED(cls, **kw):
-        # La tabla entra en la clave: si se cambia un LoRA en reparto.md, se recarga.
-        clave = {k: v for k, v in kw.items() if k not in ("model", "clip")}
-        return hashlib.sha256(repr((sorted(clave.items()), rps._read(TABLA_REPARTO) or "")).encode("utf-8")).hexdigest()
+        return {"required": req,
+                "optional": {"elenco": ("STRING", {"forceInput": True,
+                                                   "tooltip": "Salida del nodo Elenco: el LoRA y la fuerza de "
+                                                              "cada personaje para los huecos en auto."})}}
 
     RETURN_TYPES = ("MODEL", "CLIP", "FREEFUSE_DATA", "STRING")
     RETURN_NAMES = ("model", "clip", "freefuse_data", "reparto")
@@ -514,13 +511,17 @@ class RafaRepartoFreeFuse:
     def cargar(self, model, clip, **kw):
         slots = [(kw.get(f"personaje_{i}"), kw.get(f"lora_{i}"), kw.get(f"fuerza_{i}", 1.0))
                  for i in range(1, MAX_FF + 1)]
-        activos = plan_reparto(slots, int(kw.get("cuantos", MAX_FF)), leer_tabla_reparto())
+        try:
+            elenco = json.loads(kw.get("elenco") or "{}")
+        except Exception as e:
+            raise ValueError(f"Reparto: la entrada elenco no es JSON ({e}): conéctala al nodo Elenco (Rafa).")
+        activos = plan_reparto(slots, int(kw.get("cuantos", MAX_FF)), elenco)
         disponibles = _lista_loras()
         if len(disponibles) > 1:  # en el pod; en los tests no hay folder_paths
             for a in activos:
                 if a["lora"] not in disponibles:
                     raise ValueError(f"Reparto: el LoRA de {a['personaje']} ({a['lora']}) no está en models/loras. "
-                                     f"Corrige perfiles_prompt/{TABLA_REPARTO} o elígelo a mano.")
+                                     f"Corrígelo en el nodo Elenco o elígelo a mano.")
         try:
             import nodes as comfy_nodes
             Loader = comfy_nodes.NODE_CLASS_MAPPINGS["FreeFuseLoRALoader"]
@@ -536,9 +537,42 @@ class RafaRepartoFreeFuse:
         return (model, clip, ffdata, reparto)
 
 
+class RafaElencoLoras:
+    """El LoRA y la fuerza de cada personaje, elegidos una vez y guardados en el workflow.
+    Su salida va a la entrada 'elenco' de Reparto FreeFuse: allí, con el LoRA en «auto»,
+    basta con elegir el personaje. Ni checkpoint ni fuerza en los perfiles (Rafa, 30/10):
+    se eligen aquí, en el loader."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        pers = rps.personaje_options()
+        loras = _lista_loras()
+        req = {}
+        for i in range(1, MAX_ELENCO + 1):
+            req[f"personaje_{i}"] = (pers, {"default": NINGUNO})
+            req[f"lora_{i}"] = (loras, {"default": NINGUNO})
+            req[f"fuerza_{i}"] = ("FLOAT", {"default": 1.0, "min": -2.0, "max": 3.0, "step": 0.05})
+        return {"required": req}
+
+    RETURN_TYPES = ("STRING",)
+    RETURN_NAMES = ("elenco",)
+    FUNCTION = "armar"
+    CATEGORY = "rafa"
+
+    def armar(self, **kw):
+        filas = [(kw.get(f"personaje_{i}"), kw.get(f"lora_{i}"), kw.get(f"fuerza_{i}", 1.0))
+                 for i in range(1, MAX_ELENCO + 1)]
+        elenco = plan_elenco(filas)
+        for p, v in elenco.items():
+            print(f"{LOG} elenco: {p} -> {v['lora']} a {v['fuerza']}")
+        return (json.dumps(elenco, ensure_ascii=False, sort_keys=True),)
+
+
 NODE_CLASS_MAPPINGS = {"RafaPromptStudioFreeFuse": RafaPromptStudioFreeFuse,
                        "RafaFreeFuseSpans": RafaFreeFuseSpans,
-                       "RafaRepartoFreeFuse": RafaRepartoFreeFuse}
+                       "RafaRepartoFreeFuse": RafaRepartoFreeFuse,
+                       "RafaElencoLoras": RafaElencoLoras}
 NODE_DISPLAY_NAME_MAPPINGS = {"RafaPromptStudioFreeFuse": "Prompt Studio FreeFuse (Rafa)",
                               "RafaFreeFuseSpans": "Spans FreeFuse (Rafa)",
-                              "RafaRepartoFreeFuse": "Reparto FreeFuse (Rafa)"}
+                              "RafaRepartoFreeFuse": "Reparto FreeFuse (Rafa)",
+                              "RafaElencoLoras": "Elenco: LoRA y fuerza de cada personaje (Rafa)"}

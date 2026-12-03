@@ -8,7 +8,8 @@ Nodos incluidos:
 - RafaPromptStudio:           prompts v2 (Prompt Studio): perfiles .md de modelos, léxicos y personajes fuera del repo
 - RafaPromptStudioFreeFuse:   Prompt Studio para FreeFuse (hasta 4 personajes, prompt por bloques, spans literales)
 - RafaFreeFuseSpans:          spans, fondo y adapters para FreeFuseConceptMap, recalculados desde el prompt aprobado
-- RafaRepartoFreeFuse:        reparto de personajes (1-4) + carga de sus LoRAs con FreeFuseLoRALoader
+- RafaRepartoFreeFuse:        reparto de personajes (1-4, «cuantos») + carga de sus LoRAs con FreeFuseLoRALoader
+- RafaElencoLoras:            LoRA y fuerza de cada personaje, para los huecos del Reparto en «auto»
 - RafaCargarReceta:           como Load Image, y además lee del PNG la receta (escena, prompt, personajes) para animarla
 - RafaPromptVideo:            prompt de vídeo I2V (movimiento + cámara) y de audio (MMAudio) desde la imagen y su receta
 - RafaIdeas / RafaElegirIdea: tandas de ideas de escena (Claude) con historial para no repetir y encadenar; selector para la escena
