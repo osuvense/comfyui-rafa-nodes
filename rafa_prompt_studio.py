@@ -525,8 +525,14 @@ def parse_json(raw: str) -> Dict[str, Any]:
             try:
                 return json.loads(s)
             except json.JSONDecodeError:
-                # coma de más antes de } o ] (fallo típico del modelo, 03/12/2026)
-                return json.loads(re.sub(r",\s*([}\]])", r"\1", s))
+                pass
+            # coma de más antes de } o ] (fallo típico del modelo, 03/12/2026)
+            limpio = re.sub(r",\s*([}\]])", r"\1", s)
+            for cierre in ("", "}", "}}"):  # llaves sin cerrar (03/12/2026: 'subjects' sin cerrar)
+                try:
+                    return json.loads(limpio + cierre)
+                except json.JSONDecodeError:
+                    continue
         raise
 
 

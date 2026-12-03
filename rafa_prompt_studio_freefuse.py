@@ -54,15 +54,42 @@ def adapter_de(choice: str) -> str:
     return "txr_" + re.sub(r"[^a-z0-9]+", "_", (pid + ("_" + var if var else "")).lower()).strip("_")
 
 
-def leer_reparto(reparto: str) -> List[str]:
-    """Lista de personajes (choices de perfil) desde la salida 'reparto' del nodo Reparto."""
+def _reparto_items(reparto: str) -> List[Dict[str, Any]]:
     if not str(reparto or "").strip():
         return []
     try:
         data = json.loads(reparto)
     except Exception as e:
         raise ValueError(f"reparto no es JSON ({e}): conéctalo a Reparto FreeFuse (Rafa).")
-    return [str(x.get("personaje")) for x in data if isinstance(x, dict) and x.get("personaje")]
+    return [x for x in data if isinstance(x, dict) and x.get("personaje")]
+
+
+def leer_reparto(reparto: str) -> List[str]:
+    """Lista de personajes (choices de perfil) desde la salida 'reparto' del nodo Reparto."""
+    return [str(x.get("personaje")) for x in _reparto_items(reparto)]
+
+
+def leer_papeles(reparto: str) -> List[int]:
+    """Papel (número de hueco del Reparto, 1-4) de cada personaje, en el mismo orden que leer_reparto.
+    Un reparto antiguo sin 'papel' da 1, 2, 3... (lo de antes)."""
+    out = []
+    for i, x in enumerate(_reparto_items(reparto), 1):
+        try:
+            out.append(int(x.get("papel") or i))
+        except Exception:
+            out.append(i)
+    return out
+
+
+def reparar_ff(data: Any) -> Any:
+    """Claude a veces no cierra 'subjects' y mete dentro finish, negative, states y razonamiento
+    (03/12/2026, una respuesta guardada). Se sacan al nivel de arriba."""
+    if isinstance(data, dict) and isinstance(data.get("subjects"), dict):
+        sub = data["subjects"]
+        for k in [k for k in sub if not re.fullmatch(r"P\d+", str(k))]:
+            if k not in data:
+                data[k] = sub.pop(k)
+    return data
 
 
 FF_RULES = """FREEFUSE MODE (this block OVERRIDES the marker rules above).
@@ -81,10 +108,18 @@ Do NOT write a single paragraph and do NOT use markers anywhere. Return the piec
 OUTPUT FORMAT: reply ONLY with valid JSON, no text before or after, no markdown fences."""
 
 
-def output_format_ff(n_pers: int, negative: bool, con_estados: bool) -> str:
-    keys = ", ".join(f'"P{i}": "..."' for i in range(1, n_pers + 1)) or ""
-    estados = ('\n  "states": {"P1": []},  (optional state ids per character; empty unless the user asks for them)'
-               if con_estados else "")
+def _claves(pers: List[Dict[str, Any]], n_pers: int) -> List[str]:
+    """Clave de cada bloque: P + su papel (hueco del Reparto); sin papel, P1..Pn como antes."""
+    if pers and all(p.get("papel") for p in pers):
+        return [f"P{p['papel']}" for p in pers]
+    return [f"P{i}" for i in range(1, n_pers + 1)]
+
+
+def output_format_ff(n_pers: int, negative: bool, con_estados: bool, claves: List[str] = None) -> str:
+    claves = claves or [f"P{i}" for i in range(1, n_pers + 1)]
+    keys = ", ".join(f'"{k}": "..."' for k in claves) or ""
+    estados = (f'\n  "states": {{"{claves[0] if claves else "P1"}": []}},  (optional state ids per character; '
+               'empty unless the user asks for them)' if con_estados else "")
     neg = ('"negative": "negative prompt in English (the target model uses one)"'
            if negative else '"negative": ""  (this model does not use a negative prompt: leave it empty)')
     return f"""JSON keys, exactly:
@@ -128,8 +163,56 @@ def regla_ausentes(ausentes: List[str]) -> str:
             "the background).")
 
 
+def regla_papeles(pers: List[Dict[str, Any]]) -> str:
+    """El nodo Ideas escribe papeles P1-P4; el papel N lo hace quien esté en el hueco N del Reparto
+    (Rafa, 03/12/2026). «ninguno» en un hueco quita ese papel."""
+    if not pers:
+        return ""
+    dentro = ", ".join(f"P{p['papel']} = {p['trigger']}" for p in pers)
+    fuera = [f"P{n}" for n in range(1, MAX_FF + 1) if n not in {p["papel"] for p in pers}]
+    txt = (f"ROLES: Rafa's ideas node calls the men in a scene P1, P2, P3, P4. In this image: {dentro}. "
+           "If the scene uses those labels, each man above plays the role with his own label, and the block "
+           "of each character goes under that same key.")
+    if fuera:
+        txt += (f" {', '.join(fuera)} {'is' if len(fuera) == 1 else 'are'} not in this image: leave "
+                f"{'that role' if len(fuera) == 1 else 'those roles'} out completely (no anonymous man in "
+                "their place).")
+    return txt
+
+
+REGLA_BASE = ("THE SCENE IS A BASE, NOT A SCRIPT: you give it its final form. Keep its spirit (the place, the "
+              "mood, the kind of act and anything clearly essential), but rework the action, poses and zones so "
+              "that it works with the men actually present and with this frame. When roles are missing, "
+              "redesign the action between the ones who are there instead of leaving someone with half of an "
+              "act.")
+
+
+def regla_encuadre(ancho: int, alto: int, n_pers: int) -> str:
+    """Formato de la imagen (nodo de resolución), para repartir a los personajes (Rafa, 03/12/2026: en
+    horizontal salían personas de más con el mismo prompt que en vertical salía bien)."""
+    try:
+        ancho, alto = int(ancho or 0), int(alto or 0)
+    except Exception:
+        return ""
+    if ancho <= 0 or alto <= 0:
+        return ""
+    r = ancho / alto
+    forma = "landscape (wider than tall)" if r > 1.05 else "portrait (taller than wide)" if r < 0.95 else "square"
+    txt = f"FRAME: {forma}, {ancho}x{alto}. Lay out the people for this frame. "
+    if r > 1.05:
+        txt += ("Spread the characters across the width and keep them large, so no empty band is left at the "
+                "sides or in the middle; ")
+    elif r < 0.95:
+        txt += "Stack the characters in depth (foreground / background) and keep the group compact; "
+    txt += (f"the image must show exactly {n_pers} named {'man' if n_pers == 1 else 'men'} plus only the "
+            "unnamed people the scene explicitly asks for. Fill any spare space with the place (furniture, "
+            "objects, light), never with extra people.")
+    return txt
+
+
 def build_variable_ff(nsfw: str, encuadre: str, estilo: str, negative: bool, n_pers: int,
-                      extra: str, con_estados: bool, ausentes: List[str] = None) -> str:
+                      extra: str, con_estados: bool, ausentes: List[str] = None,
+                      pers: List[Dict[str, Any]] = None, ancho: int = 0, alto: int = 0) -> str:
     estilo_txt = {
         "caption": ("STYLE: caption. Each character's block is long and detailed, like his training captions; "
                     "the setting is rich; the finish follows the characters' caption format."),
@@ -141,14 +224,20 @@ def build_variable_ff(nsfw: str, encuadre: str, estilo: str, negative: bool, n_p
                                   " No nudity, no sexual content."),
         f"FRAMING: {encuadre}." + (" Choose what suits the scene." if encuadre == "auto" else ""),
         estilo_txt,
-        (f"CHARACTERS IN THIS IMAGE: {n_pers} (blocks P1..P{n_pers}, all required)." if n_pers else
-         "NO CHARACTERS WITH A LoRA: put every person in the setting and leave \"subjects\" empty."),
+        (f"CHARACTERS IN THIS IMAGE: {n_pers} (blocks {', '.join(_claves(pers, n_pers))}, all required)."
+         if n_pers else "NO CHARACTERS WITH A LoRA: put every person in the setting and leave \"subjects\" empty."),
     ]
+    if n_pers:
+        lines.append(REGLA_BASE)
+        if pers and regla_papeles(pers):
+            lines.append(regla_papeles(pers))
+    if regla_encuadre(ancho, alto, n_pers):
+        lines.append(regla_encuadre(ancho, alto, n_pers))
     if n_pers and regla_ausentes(ausentes or []):
         lines.append(regla_ausentes(ausentes or []))
     if extra.strip():
         lines.append("EXTRA INSTRUCTIONS FROM RAFA (take priority over defaults):\n" + extra.strip())
-    lines.append(output_format_ff(n_pers, negative, con_estados))
+    lines.append(output_format_ff(n_pers, negative, con_estados, _claves(pers, n_pers)))
     return "\n\n".join(lines)
 
 
@@ -192,19 +281,20 @@ def montar_ff(data: Dict[str, Any], pers: List[Dict[str, Any]], estilo: str) -> 
 
     bloques = []
     for i, p in enumerate(pers, 1):
-        txt = _sin_punto(subj.get(f"P{i}"))
+        k = f"P{p.get('papel') or i}"
+        txt = _sin_punto(subj.get(k))
         if not txt:
-            problemas.append(f"block P{i} is missing")
+            problemas.append(f"block {k} is missing")
             continue
         for j, q in enumerate(pers, 1):
             m = _menciones(txt, q)
             if not m:
                 continue
             if j != i:
-                problemas.append(f"block P{i} mentions another character by name or class ({', '.join(m)}); "
+                problemas.append(f"block {k} mentions another character by name or class ({', '.join(m)}); "
                                  f"refer to him by position or role")
             else:
-                problemas.append(f"block P{i} repeats his own name, class word or reserved phrase "
+                problemas.append(f"block {k} repeats his own name, class word or reserved phrase "
                                  f"({', '.join(m)}); the code writes the opening")
         bloques.append(rps.apertura(p) + ", " + txt + ".")
 
@@ -277,6 +367,9 @@ class RafaPromptStudioFreeFuse(rps.RafaPromptStudio):
         opt["reparto"] = ("STRING", {"forceInput": True,
                                      "tooltip": "Salida 'reparto' de Reparto FreeFuse: si está conectada, "
                                                 "manda sobre personaje_1-4."})
+        opt["ancho"] = ("INT", {"forceInput": True, "tooltip": "width del nodo de resolución: el formato de la "
+                                                               "imagen, para repartir a los personajes."})
+        opt["alto"] = ("INT", {"forceInput": True, "tooltip": "height del nodo de resolución."})
         return {"required": nuevo, "optional": opt}
 
     RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING")
@@ -297,16 +390,22 @@ class RafaPromptStudioFreeFuse(rps.RafaPromptStudio):
 
     @classmethod
     def preparar_ff(cls, base, lexico, personajes_sel, usar_estetica, nsfw, encuadre, estilo, extra,
-                    nombrar_fijos=True) -> Dict[str, Any]:
+                    nombrar_fijos=True, papeles: List[int] = None, ancho: int = 0, alto: int = 0) -> Dict[str, Any]:
         prep = cls.preparar(base, lexico, personajes_sel, usar_estetica, nsfw, encuadre, estilo, 1,
                             extra, nombrar_fijos)
         pers = prep["personajes"]
         if len(pers) > MAX_FF:
             raise ValueError(f"FreeFuse admite como mucho {MAX_FF} personajes.")
+        if papeles and len(papeles) == len(pers) and len(set(papeles)) == len(papeles):
+            for p, n in zip(pers, papeles):
+                p["papel"] = int(n)
+        else:
+            for i, p in enumerate(pers, 1):
+                p["papel"] = i
         prep["stable"] = prep["stable"] + "\n\n" + "=" * 50 + "\n\n" + FF_RULES
         prep["variable"] = build_variable_ff(nsfw, encuadre, estilo, prep["negative_ok"], len(pers),
                                              extra or "", any(p["estados"] for p in pers),
-                                             ausentes_del_reparto(personajes_sel))
+                                             ausentes_del_reparto(personajes_sel), pers, ancho, alto)
         return prep
 
     @staticmethod
@@ -315,7 +414,7 @@ class RafaPromptStudioFreeFuse(rps.RafaPromptStudio):
         avisos = []
         est = data.get("states") if isinstance(data.get("states"), dict) else {}
         for i, p in enumerate(pers, 1):
-            ids = est.get(f"P{i}") or []
+            ids = est.get(f"P{p.get('papel') or i}") or []
             ids = [str(x) for x in ids] if isinstance(ids, list) else []
             validos = {e["id"] for e in p["estados"]}
             avisos += [f"{p['trigger']}: estado «{x}» no existe en su perfil; se ignora." for x in ids
@@ -332,12 +431,14 @@ class RafaPromptStudioFreeFuse(rps.RafaPromptStudio):
 
     def generar_ff(self, escena, base, lexico, personaje_1, personaje_2, personaje_3, personaje_4,
                    usar_estetica, nsfw, encuadre, estilo, creatividad, seed, api_key="",
-                   modelo_claude="claude-sonnet-4-6", extra="", nombrar_rasgos_fijos=True, reparto=""):
+                   modelo_claude="claude-sonnet-4-6", extra="", nombrar_rasgos_fijos=True, reparto="",
+                   ancho=0, alto=0):
         import os
         # Valores de los widgets tal cual (el reparto los sobreescribe abajo): son los que guarda el grafo del PNG
         _widgets = dict(personaje_1=personaje_1, personaje_2=personaje_2, personaje_3=personaje_3,
                         personaje_4=personaje_4)
         sel = leer_reparto(reparto)
+        papeles = leer_papeles(reparto) if sel else None
         if sel:
             sel = sel + [NINGUNO] * (MAX_FF - len(sel))
             personaje_1, personaje_2, personaje_3, personaje_4 = sel[:MAX_FF]
@@ -349,7 +450,8 @@ class RafaPromptStudioFreeFuse(rps.RafaPromptStudio):
         if not key:
             raise ValueError("No hay API key: ANTHROPIC_API_KEY o el input api_key.")
         prep = self.preparar_ff(base, lexico, (personaje_1, personaje_2, personaje_3, personaje_4),
-                                bool(usar_estetica), nsfw, encuadre, estilo, extra, bool(nombrar_rasgos_fijos))
+                                bool(usar_estetica), nsfw, encuadre, estilo, extra, bool(nombrar_rasgos_fijos),
+                                papeles, ancho, alto)
         client = rps.anthropic.Anthropic(api_key=key)
         model = (modelo_claude or "").strip() or "claude-sonnet-4-6"
         messages = [{"role": "user", "content": str(escena)}]
@@ -372,7 +474,7 @@ class RafaPromptStudioFreeFuse(rps.RafaPromptStudio):
                       f"out:{u.output_tokens} cache_w:{getattr(u, 'cache_creation_input_tokens', 0) or 0} "
                       f"cache_r:{getattr(u, 'cache_read_input_tokens', 0) or 0}")
             try:
-                data = rps.parse_json(raw)
+                data = reparar_ff(rps.parse_json(raw))
             except Exception as e:
                 corte = rps.cortada_por_longitud(msg)
                 if intento == 1:
@@ -503,7 +605,8 @@ def plan_reparto(slots: List[Tuple[str, str, float]], cuantos: int = MAX_FF,
             lora, fuerza = fila["lora"], fila["fuerza"]
         if not lora or lora == NINGUNO:
             raise ValueError(f"Reparto: {pers} (hueco {i}) no tiene LoRA elegido.")
-        activos.append({"personaje": pers, "lora": lora, "fuerza": float(fuerza), "adapter": adapter_de(pers)})
+        activos.append({"personaje": pers, "lora": lora, "fuerza": float(fuerza), "adapter": adapter_de(pers),
+                        "papel": i})
     vistos = set()
     for a in activos:
         if a["adapter"] in vistos:
@@ -570,8 +673,8 @@ class RafaRepartoFreeFuse:
             model, clip, ffdata = Loader().load_lora(model, clip, a["lora"], a["adapter"], a["fuerza"], 0.0,
                                                      ffdata)
             print(f"{LOG} reparto: {a['personaje']} -> {a['lora']} a {a['fuerza']} ({a['adapter']})")
-        reparto = json.dumps([{"personaje": a["personaje"], "adapter": a["adapter"]} for a in activos],
-                             ensure_ascii=False)
+        reparto = json.dumps([{"personaje": a["personaje"], "adapter": a["adapter"], "papel": a["papel"]}
+                              for a in activos], ensure_ascii=False)
         return (model, clip, ffdata, reparto)
 
 

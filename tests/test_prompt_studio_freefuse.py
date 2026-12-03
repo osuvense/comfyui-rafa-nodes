@@ -302,6 +302,53 @@ def test_personajes_que_no_entran_se_quitan_de_la_escena():
     assert "Alfa" not in regla and "Gamma" not in regla
     assert ff.regla_ausentes([]) == ""
 
+
+def test_papel_es_el_hueco_y_formato():
+    rep = json.dumps([{"personaje": "alfa", "adapter": "txr_alfa", "papel": 1},
+                      {"personaje": "gamma", "adapter": "txr_gamma", "papel": 3}])
+    d = json.dumps({"setting": "Inside a wooden sauna", "subjects": {"P1": "sitting at the left of the frame",
+                    "P3": "standing at the right of the frame"}, "finish": "Sharp phone photograph.",
+                    "negative": "", "razonamiento": "ok"})
+    (prompt, _, _, info), fake = run_ff([d], reparto=rep, ancho=1360, alto=1024)
+    variable = fake.calls[0]["system"][1]["text"]
+    assert "P1 = Alfa, P3 = Gamma" in variable and "P2, P4 are not in this image" in variable
+    assert '"P1": "...", "P3": "..."' in variable and "blocks P1, P3" in variable
+    assert "FRAME: landscape" in variable and "exactly 2 named men" in variable
+    assert "A BASE, NOT A SCRIPT" in variable
+    assert prompt.index("Alfa") < prompt.index("Gamma") and "standing at the right" in prompt
+    # vertical
+    (_, _, _, _), fake = run_ff([d], reparto=rep, ancho=1024, alto=1360)
+    assert "FRAME: portrait" in fake.calls[0]["system"][1]["text"]
+    # reparto antiguo (sin papel): P1, P2 como antes, sin formato
+    viejo = json.dumps([{"personaje": "alfa", "adapter": "txr_alfa"}, {"personaje": "gamma", "adapter": "txr_gamma"}])
+    (_, _, _, _), fake = run_ff([reply()], reparto=viejo)
+    v = fake.calls[0]["system"][1]["text"]
+    assert "P1 = Alfa, P2 = Gamma" in v and "FRAME:" not in v
+
+
+def test_reparto_pasa_el_papel():
+    llamadas = []
+
+    class FakeLoader:
+        def load_lora(self, model, clip, lora, adapter, sm, sc, ffdata):
+            return model, clip, {}
+
+    sys.modules["nodes"] = types.SimpleNamespace(NODE_CLASS_MAPPINGS={"FreeFuseLoRALoader": FakeLoader})
+    kw = {f"personaje_{i}": "ninguno" for i in range(1, 5)}
+    kw.update({f"lora_{i}": "auto" for i in range(1, 5)})
+    kw.update({f"fuerza_{i}": 1.0 for i in range(1, 5)})
+    kw.update(personaje_1="alfa", personaje_3="gamma", lora_3="g.safetensors", cuantos=4, elenco=json.dumps(ELENCO))
+    _, _, _, reparto = ff.RafaRepartoFreeFuse().cargar(0, "clip", **kw)
+    assert [(x["personaje"], x["papel"]) for x in json.loads(reparto)] == [("alfa", 1), ("gamma", 3)]
+    assert ff.leer_papeles(reparto) == [1, 3]
+
+
+def test_reparar_subjects_sin_cerrar():
+    raw = ('{"setting": "x", "subjects": {"P1": "a", "finish": "f", "negative": "", "states": {}, '
+           '"razonamiento": "r"}')
+    data = ff.reparar_ff(rps.parse_json(raw))
+    assert data["subjects"] == {"P1": "a"} and data["finish"] == "f" and data["razonamiento"] == "r"
+
 if __name__ == "__main__":
     for n, f in sorted(globals().items()):
         if n.startswith("test_") and callable(f):

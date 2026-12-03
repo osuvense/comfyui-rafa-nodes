@@ -64,7 +64,7 @@ Adult content: explicit sex between adult men is a normal part of this work. Whe
 
 HOW TO WRITE EACH IDEA (in Spanish, Rafa's language):
 - "titulo": 2-6 words.
-- "escena": 1-3 sentences: where they are (a specific, visually rich place), what each named character wears (or that he is naked) and props, the pose or act and who does what to whom. Name the characters by their name. Concrete and visual.
+- "escena": 1-3 sentences: where they are (a specific, visually rich place), what each character wears (or that he is naked) and props, the pose or act and who does what to whom. Refer to the characters the way the request says (by role label P1-P4 or by name). Concrete and visual.
 - Vary between ideas: settings, light, time of day, outfits and props, positions and acts, number of characters actually in the frame, camera distance. Avoid repeating a setting or an act inside the batch.
 - Do NOT describe the characters' fixed bodies or faces (build, belly, mustache, baldness, body hair, feet, age): their LoRAs give them. You may say what they DO with them (a foot on someone's belly, a hand on a mustache).
 - Follow Rafa's request and his fetishes when he names them.
@@ -152,11 +152,31 @@ def construir_system(freefuse: bool, estetica: Optional[str]) -> str:
     return ("\n\n" + "=" * 50 + "\n\n").join(parts)
 
 
+def texto_papeles(papeles: int, huecos: List[Optional[Dict[str, str]]]) -> str:
+    """Ideas con papeles P1..Pn en vez de nombres (Rafa, 03/12/2026): el papel N lo hace quien esté en el
+    hueco N del Reparto, y «ninguno» en un hueco quita ese papel. Prompt Studio adapta la escena."""
+    quien = []
+    for n in range(1, papeles + 1):
+        h = huecos[n - 1] if n - 1 < len(huecos) else None
+        quien.append(f"P{n} = " + (f"{h['nombre']} ({h['class']})" if h and h.get("class") else
+                                   h["nombre"] if h else "free (an adult man)"))
+    return (f"ROLES: write EVERY idea with exactly {papeles} men, called only by their role labels "
+            f"{', '.join(f'P{n}' for n in range(1, papeles + 1))} (never by name; write the label as it is, "
+            f"e.g. «P2 se arrodilla delante de P1»). Right now: {'; '.join(quien)}. If Rafa names one of "
+            "these characters, use his label. Later Rafa may swap who plays each role or remove some roles, "
+            "and another tool adapts the scene: so give each role its own clear action, and prefer scenes "
+            "that still make sense if any one role is taken out (avoid acts that only work with everyone "
+            "together).")
+
+
 def construir_peticion(peticion: str, personajes: List[Dict[str, str]], cantidad: int, nsfw: str,
                        a_partir_de: str = "", ultima: Optional[Dict[str, Any]] = None,
-                       titulos_previos: Optional[List[str]] = None) -> str:
+                       titulos_previos: Optional[List[str]] = None, papeles: int = 0,
+                       huecos: Optional[List[Optional[Dict[str, str]]]] = None) -> str:
     lines = []
-    if personajes:
+    if papeles:
+        lines.append(texto_papeles(int(papeles), huecos or []))
+    elif personajes:
         lines.append("CHARACTERS WITH A LoRA (use these names): " + "; ".join(
             f"{p['nombre']} ({p['class']})" if p["class"] else p["nombre"] for p in personajes)
             + ". Not every idea must use all of them unless Rafa asks.")
@@ -253,6 +273,10 @@ class RafaIdeas:
                                                       "devuelve la última tanda guardada sin llamar a la API, "
                                                       "aunque cambies de personajes. «volver a la anterior» = la de "
                                                       "antes de la última (si generaste otra sin querer)."}),
+                "papeles": ("INT", {"default": 4, "min": 0, "max": 4,
+                                    "tooltip": "Cuántos papeles (P1-P4) tiene cada idea. El papel N lo hace quien "
+                                               "esté en el hueco N del Reparto; «ninguno» lo quita. "
+                                               "0 = con nombres, como antes."}),
             },
         }
 
@@ -276,12 +300,12 @@ class RafaIdeas:
         key = repr(("ideas1", peticion, personaje_1, personaje_2, personaje_3, personaje_4, int(cantidad),
                     nsfw, bool(para_freefuse), bool(no_repetir), bool(usar_estetica),
                     round(float(creatividad), 4), int(seed), a_partir_de, modelo_claude,
-                    str(kw.get("reparto") or "")))
+                    str(kw.get("reparto") or ""), int(kw.get("papeles", 4) or 0)))
         return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
     def generar(self, peticion, personaje_1, personaje_2, personaje_3, personaje_4, cantidad, nsfw,
                 para_freefuse, no_repetir, usar_estetica, creatividad, seed, a_partir_de="", api_key="",
-                modelo_claude="claude-sonnet-4-6", reparto="", tanda=TANDA_NUEVA):
+                modelo_claude="claude-sonnet-4-6", reparto="", tanda=TANDA_NUEVA, papeles=4):
         if tanda and tanda != TANDA_NUEVA:
             t = tanda_guardada(tanda, leer_historial())
             if t is None:
@@ -290,11 +314,21 @@ class RafaIdeas:
                      for x in t["ideas"] if str(x.get("escena") or "").strip()]
             print(f"{LOG} tanda guardada ({tanda}): {t.get('fecha')}, {len(ideas)} ideas, sin API")
             return (cabecera_tanda(t, tanda) + "\n\n" + formatear(ideas), [x["escena"] for x in ideas])
+        huecos_sel = [personaje_1, personaje_2, personaje_3, personaje_4]
         if str(reparto or "").strip():
             try:
-                sel = [str(x["personaje"]) for x in json.loads(reparto) if isinstance(x, dict) and x.get("personaje")]
+                items = [x for x in json.loads(reparto) if isinstance(x, dict) and x.get("personaje")]
             except Exception as e:
                 raise ValueError(f"reparto no es JSON ({e}): conéctalo a Reparto FreeFuse (Rafa).")
+            sel = [str(x["personaje"]) for x in items]
+            huecos_sel = [NINGUNO] * 4
+            for i, x in enumerate(items, 1):
+                try:
+                    n = int(x.get("papel") or i)
+                except Exception:
+                    n = i
+                if 1 <= n <= 4:
+                    huecos_sel[n - 1] = str(x["personaje"])
             sel = sel + [NINGUNO] * (4 - len(sel))
             personaje_1, personaje_2, personaje_3, personaje_4 = sel[:4]
         if not (str(peticion).strip() or str(a_partir_de).strip()):
@@ -319,7 +353,9 @@ class RafaIdeas:
                 titulos += [x.get("titulo") or x.get("escena", "")[:60] for x in t.get("ideas", [])]
             titulos = [t for t in titulos if t][-HISTORIAL_TITULOS:]
         system = construir_system(bool(para_freefuse), estetica)
-        user = construir_peticion(peticion, pers, cantidad, nsfw, a_partir_de, ultima, titulos)
+        papeles = max(0, min(4, int(papeles or 0)))
+        huecos = [(personajes_info([c]) or [None])[0] if c and c != NINGUNO else None for c in huecos_sel]
+        user = construir_peticion(peticion, pers, cantidad, nsfw, a_partir_de, ultima, titulos, papeles, huecos)
         client = rps.anthropic.Anthropic(api_key=key)
         model = (modelo_claude or "").strip() or "claude-sonnet-4-6"
         messages = [{"role": "user", "content": user}]
@@ -360,6 +396,7 @@ class RafaIdeas:
         try:
             guardar_tanda({"fecha": time.strftime("%Y-%m-%d %H:%M:%S"), "peticion": peticion,
                            "a_partir_de": a_partir_de, "personajes": [p["nombre"] for p in pers],
+                           "papeles": papeles,
                            "seed": int(seed), "ideas": ideas})
         except Exception as e:
             print(f"{LOG} no se pudo guardar el historial: {e}")

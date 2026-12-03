@@ -162,7 +162,25 @@ def test_tanda_sin_historial_da_error_claro():
         assert False
     except ValueError:
         pass
-    assert list(ri.RafaIdeas.INPUT_TYPES()["optional"])[-1] == "tanda"  # al final: no descuadra
+    opt = list(ri.RafaIdeas.INPUT_TYPES()["optional"])
+    assert opt[-2:] == ["tanda", "papeles"]  # al final: no descuadra
+
+
+def test_papeles_por_hueco():
+    nueva_hist()
+    rep = json.dumps([{"personaje": "alfa", "adapter": "txr_alfa", "papel": 1},
+                      {"personaje": "gamma", "adapter": "txr_gamma", "papel": 3}])
+    (_, _), fake = run([resp()], reparto=rep, papeles=4)
+    u = fake.calls[0]["messages"][0]["content"]
+    assert "ROLES:" in u and "exactly 4 men" in u
+    assert "P1 = Alfa" in u and "P2 = free" in u and "P3 = Gamma" in u and "P4 = free" in u
+    assert "CHARACTERS WITH A LoRA" not in u
+    assert ri.leer_historial()[-1]["papeles"] == 4
+    # papeles = 0: con nombres, como antes
+    (_, _), fake = run([resp()], reparto=rep, papeles=0, seed=7)
+    u = fake.calls[0]["messages"][0]["content"]
+    assert "ROLES:" not in u and "CHARACTERS WITH A LoRA" in u
+    assert ri.RafaIdeas.IS_CHANGED(peticion="x", papeles=4) != ri.RafaIdeas.IS_CHANGED(peticion="x", papeles=3)
 
 if __name__ == "__main__":
     for n, f in sorted(globals().items()):
