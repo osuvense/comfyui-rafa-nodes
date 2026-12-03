@@ -97,8 +97,39 @@ def output_format_ff(n_pers: int, negative: bool, con_estados: bool) -> str:
 }}"""
 
 
+def ausentes_del_reparto(personajes_sel) -> List[str]:
+    """Nombres (trigger) de los personajes con perfil que NO están en esta imagen."""
+    dentro = {str(c).partition("/")[0] for c in personajes_sel if c and c != NINGUNO}
+    fuera = []
+    for pid in rps._list_ids("personajes"):
+        if pid in dentro:
+            continue
+        try:
+            meta, _, _ = rps.load_profile("personajes", pid)
+            nombre = str(meta.get("trigger") or meta.get("nombre") or pid).strip()
+        except Exception:
+            nombre = pid
+        if nombre and nombre not in fuera:
+            fuera.append(nombre)
+    return fuera
+
+
+def regla_ausentes(ausentes: List[str]) -> str:
+    """03/12/2026 (Rafa): al bajar el número de personajes, la escena (p. ej. una idea mantenida)
+    puede nombrar a uno que ya no entra; antes se quedaba como un hombre sin LoRA y salía con la
+    cara de otro. Ahora se quita y la escena se adapta; la gente sin nombre, solo si se pide."""
+    if not ausentes:
+        return ""
+    return ("CAST: the characters above are the ONLY named people in this image. The scene may name other "
+            f"characters of Rafa's who are NOT in it ({', '.join(ausentes)}). Leave them out completely: do not "
+            "keep them as an anonymous man or as a person without a LoRA, and adapt the action to the cast "
+            "(give their part to a character in the cast only if it fits, otherwise drop it). Add people "
+            "without a LoRA only when the scene asks for unnamed people (a crowd, a waiter, men watching in "
+            "the background).")
+
+
 def build_variable_ff(nsfw: str, encuadre: str, estilo: str, negative: bool, n_pers: int,
-                      extra: str, con_estados: bool) -> str:
+                      extra: str, con_estados: bool, ausentes: List[str] = None) -> str:
     estilo_txt = {
         "caption": ("STYLE: caption. Each character's block is long and detailed, like his training captions; "
                     "the setting is rich; the finish follows the characters' caption format."),
@@ -113,6 +144,8 @@ def build_variable_ff(nsfw: str, encuadre: str, estilo: str, negative: bool, n_p
         (f"CHARACTERS IN THIS IMAGE: {n_pers} (blocks P1..P{n_pers}, all required)." if n_pers else
          "NO CHARACTERS WITH A LoRA: put every person in the setting and leave \"subjects\" empty."),
     ]
+    if n_pers and regla_ausentes(ausentes or []):
+        lines.append(regla_ausentes(ausentes or []))
     if extra.strip():
         lines.append("EXTRA INSTRUCTIONS FROM RAFA (take priority over defaults):\n" + extra.strip())
     lines.append(output_format_ff(n_pers, negative, con_estados))
@@ -272,7 +305,8 @@ class RafaPromptStudioFreeFuse(rps.RafaPromptStudio):
             raise ValueError(f"FreeFuse admite como mucho {MAX_FF} personajes.")
         prep["stable"] = prep["stable"] + "\n\n" + "=" * 50 + "\n\n" + FF_RULES
         prep["variable"] = build_variable_ff(nsfw, encuadre, estilo, prep["negative_ok"], len(pers),
-                                             extra or "", any(p["estados"] for p in pers))
+                                             extra or "", any(p["estados"] for p in pers),
+                                             ausentes_del_reparto(personajes_sel))
         return prep
 
     @staticmethod

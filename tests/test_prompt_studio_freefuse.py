@@ -292,6 +292,16 @@ def test_dos_respuestas_rotas_guardan_la_respuesta():
         assert os.path.isfile(ruta) and open(ruta).read().startswith('{"setting": "b')
         os.remove(ruta)
 
+
+def test_personajes_que_no_entran_se_quitan_de_la_escena():
+    rep = json.dumps([{"personaje": "alfa", "adapter": "txr_alfa"}, {"personaje": "gamma", "adapter": "txr_gamma"}])
+    (_, _, _, _), fake = run_ff([reply()], reparto=rep)
+    variable = fake.calls[0]["system"][1]["text"]
+    assert "CAST:" in variable and "Beta" in variable and "Delta" in variable
+    regla = variable.split("CAST:")[1].split("\n\n")[0]
+    assert "Alfa" not in regla and "Gamma" not in regla
+    assert ff.regla_ausentes([]) == ""
+
 if __name__ == "__main__":
     for n, f in sorted(globals().items()):
         if n.startswith("test_") and callable(f):
