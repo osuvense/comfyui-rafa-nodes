@@ -10,7 +10,7 @@ Hoy hace:
   - «Animar» contra un ComfyUI (el pod): sube la imagen y lanza el WF de animar con el prompt ya escrito
     (inyeccion como el bot v2; el nodo de Claude no va dentro del grafo). Estado del trabajo.
 Lo que se actualiza solo: perfiles (lee perfiles_prompt/ del Mac), nodos (importa el repo; boton «actualizar» =
-git pull + recarga), workflows (rafa_video_grafos.py, el mismo grafo que los WF 7/8).
+git pull + recarga). Animar con Wan (rafa_video_grafos.py, WF 7/8) se retiró el 20/12/2026.
 
 Arranque:  RAFA_SALIDAS="/Volumes/ICY BOX/ComfyUI/Outputs" RAFA_PERFILES_DIR=".../perfiles_prompt" \
            ANTHROPIC_API_KEY=... python3 -m uvicorn app.servidor:app --host 0.0.0.0 --port 8765
@@ -32,7 +32,6 @@ sys.path.insert(0, RAIZ)
 import rafa_prompt_studio as rps  # noqa: E402
 import rafa_receta as rr  # noqa: E402
 import rafa_video as rv  # noqa: E402
-import rafa_video_grafos as RG  # noqa: E402
 
 try:
     from fastapi import FastAPI, HTTPException
@@ -206,42 +205,9 @@ def subir_imagen(rel: str) -> str:
     return r["name"]
 
 
-def grafo_animar(imagen_input: str, prep: Dict[str, Any], seed: int = 42, w: int = 480, h: int = 832,
-                 receta_json: str = "", refinar: float = RG.REFINAR_DEFECTO) -> Dict[str, Any]:
-    """WF de animar SIN el nodo de Claude: el prompt ya viene escrito (como el bot v2). Con varios tramos, video
-    largo con la receta ganadora del 08/11 (mismo grafo que el WF 8, rafa_video_grafos.py)."""
-    tramos = [str(t) for t in (prep.get("segmentos") or []) if str(t).strip()]
-    prompts = tramos if len(tramos) > 1 else [prep["prompt_video"]]
-    g = {"8": {"class_type": "LoadImage", "inputs": {"image": imagen_input}, "_meta": {"title": "Imagen (la sube la app)"}}}
-    RG.grafo_video(g, ["8", 0], prompts, prep["negative_video"], prep.get("prompt_audio", ""),
-                   prep.get("negative_audio", ""), receta_json, seed=seed, w=w, h=h, refinar=refinar,
-                   prefijo="video/largo" if len(prompts) > 1 else "video/animar")
-    return g
-
-
 def animar(rel: str, prep: Dict[str, Any], seed: int = 42) -> Dict[str, Any]:
-    if not comfy_url():
-        raise RuntimeError("Falta RAFA_COMFY_URL (la URL del ComfyUI del pod)")
-    nombre = subir_imagen(rel)
-    w, h = (480, 832)
-    try:
-        from PIL import Image
-        with Image.open(ruta_segura(rel)) as im:
-            if im.width > im.height:
-                w, h = (832, 480)
-    except Exception:
-        pass
-    try:
-        rec = json.dumps(receta(rel), ensure_ascii=False)
-    except Exception:
-        rec = ""
-    g = grafo_animar(nombre, prep, seed, w, h, rec)
-    r = _req(comfy_url() + "/prompt", json.dumps({"prompt": g}).encode(), {"Content-Type": "application/json"})
-    pid = r["prompt_id"]
-    estado = _leer_estado()
-    estado[pid] = {"tipo": "animar", "imagen": rel, "prep": prep, "ts": time.time(), "padre": rel}
-    _guardar_estado(estado)
-    return {"prompt_id": pid}
+    """Animar con Wan se retiró el 20/12/2026 (Wan salió del frente; Rafa eligió 10Eros-Max). La app se rehará."""
+    raise RuntimeError("Animar con Wan ya no existe (retirado el 20/12/2026); la app se rehará con 10Eros-Max")
 
 
 def trabajo(pid: str) -> Dict[str, Any]:
@@ -272,7 +238,7 @@ def _guardar_estado(e: Dict[str, Any]) -> None:
 def actualizar_nodos() -> str:
     """git pull del repo y recarga de los modulos (perfiles: se leen en cada llamada, no hace falta)."""
     out = subprocess.run(["git", "-C", RAIZ, "pull", "--ff-only"], capture_output=True, text=True)
-    for m in (rps, rr, rv, RG):
+    for m in (rps, rr, rv):
         importlib.reload(m)
     return (out.stdout + out.stderr).strip()
 

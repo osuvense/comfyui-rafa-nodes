@@ -526,38 +526,6 @@ class RafaPromptVideo:
                 "\n\n----\n\n".join(partes), json.dumps(res["segmentos"], ensure_ascii=False))
 
 
-def elegir_tramo(segmentos: Any, numero: int) -> str:
-    """Prompt del tramo N (1..) de la salida 'segmentos'. Si hay menos tramos, el ultimo."""
-    try:
-        lista = json.loads(segmentos) if isinstance(segmentos, str) else list(segmentos or [])
-    except Exception:
-        lista = [segmentos] if segmentos else []
-    lista = [str(x) for x in lista if str(x).strip()]
-    if not lista:
-        raise ValueError("No hay tramos en 'segmentos'")
-    return lista[max(0, min(int(numero), len(lista)) - 1)]
-
-
-class RafaElegirTramo:
-    """Saca el prompt del tramo N de la salida 'segmentos' de Prompt de video (video largo en un WF)."""
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {"required": {"segmentos": ("STRING", {"forceInput": True}),
-                             "numero": ("INT", {"default": 1, "min": 1, "max": 12})}}
-
-    RETURN_TYPES = ("STRING",)
-    RETURN_NAMES = ("prompt_tramo",)
-    FUNCTION = "elegir"
-    CATEGORY = "rafa/video"
-
-    def elegir(self, segmentos, numero):
-        return (elegir_tramo(segmentos, numero),)
-
-
-TEXTO_REFINADO = "Sharp phone photograph, natural skin texture."
-
-
 def registrar_prompts(receta: Dict[str, Any], seed: Any, res: Dict[str, Any], avisos: List[str]) -> Optional[str]:
     """Apunta cada salida de «Prompt de video» en <recetas>/prompt_video.jsonl (el WF 8 no las guardaba)."""
     import time
@@ -579,58 +547,7 @@ def registrar_prompts(receta: Dict[str, Any], seed: Any, res: Dict[str, Any], av
         return None
 
 
-def refinado_krea(receta: Any) -> Tuple[str, List[Tuple[str, float]]]:
-    """Texto y LoRAs (solo Krea2/, fuerza > 0) para refinar el ultimo fotograma con Krea 2 (receta ganadora del 08/11)."""
-    rec = leer_receta_input(receta)
-    aperturas = []
-    for c in rec.get("personajes") or []:
-        try:
-            aperturas.append(rps.apertura(rps.load_personaje(c)))
-        except Exception:
-            pass
-    loras = []
-    for l in rec.get("loras") or []:
-        nombre = str(l.get("lora", ""))
-        try:
-            f = float(l.get("fuerza") or 0)
-        except (TypeError, ValueError):
-            f = 0.0
-        if nombre.startswith("Krea2/") and f > 0:
-            loras.append((nombre, f))
-    texto = ("; ".join(aperturas) + ". " if aperturas else "") + TEXTO_REFINADO
-    return texto, loras
-
-
-class RafaLorasReceta:
-    """Pone al modelo de Krea 2 los LoRAs Krea2 de la receta y da el texto de los personajes (refinado entre tramos)."""
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {"required": {"model": ("MODEL",), "receta": ("STRING", {"forceInput": True})}}
-
-    RETURN_TYPES = ("MODEL", "STRING")
-    RETURN_NAMES = ("model", "texto")
-    FUNCTION = "aplicar"
-    CATEGORY = "rafa/video"
-
-    def aplicar(self, model, receta):
-        import comfy.sd
-        import comfy.utils
-        import folder_paths
-        texto, loras = refinado_krea(receta)
-        for nombre, f in loras:
-            ruta = folder_paths.get_full_path("loras", nombre)
-            if not ruta:
-                print("[RafaLorasReceta] no encuentro el LoRA", nombre, "- sigo sin él")
-                continue
-            model, _ = comfy.sd.load_lora_for_models(model, None, comfy.utils.load_torch_file(ruta, safe_load=True), f, 0)
-        print("[RafaLorasReceta]", texto, "| LoRAs", loras)
-        return (model, texto)
-
-
-NODE_CLASS_MAPPINGS = {"RafaCargarReceta": RafaCargarReceta, "RafaPromptVideo": RafaPromptVideo,
-                       "RafaElegirTramo": RafaElegirTramo, "RafaLorasReceta": RafaLorasReceta}
+# «Elegir tramo» y «Refinado Krea» (vídeo largo encadenando tramos de Wan) se retiraron el 20/12/2026: Wan salió del frente.
+NODE_CLASS_MAPPINGS = {"RafaCargarReceta": RafaCargarReceta, "RafaPromptVideo": RafaPromptVideo}
 NODE_DISPLAY_NAME_MAPPINGS = {"RafaCargarReceta": "Cargar imagen con receta (Rafa)",
-                              "RafaPromptVideo": "Prompt de vídeo (Rafa)",
-                              "RafaElegirTramo": "Elegir tramo (Rafa)",
-                              "RafaLorasReceta": "Refinado Krea: LoRAs de la receta (Rafa)"}
+                              "RafaPromptVideo": "Prompt de vídeo (Rafa)"}
