@@ -51,7 +51,8 @@ MiniMaxH3AddGuide y el ultimo fotograma recortan al centro; Viggle recorta al ce
 el clip que no le llega a su lienzo 16:9 (832×480) y estira o recorta sus fotogramas
 fijados. Pasando antes por aqui, todo llega ya a su tamaño y nadie recorta por su
 cuenta. Las imagenes de referencia (Ref2VA, Viggle) no pasan por este nodo: H3 y
-Viggle las escalan manteniendo la proporcion, sin recortar.
+Viggle las escalan manteniendo la proporcion y sin recortar, pero redondean cada lado
+a 32 px (deforma un 1-3 %): conviene darlas ya a un tamaño que no se redondee.
 
 El nodo viejo (ResolutionPreset, lista fija en el codigo) no se toca: lo usan los
 workflows y el bot.

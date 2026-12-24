@@ -44,7 +44,7 @@ Cada perfil lleva cabecera YAML entre `---` y cuerpo markdown; los archivos que 
     - «cortar al lienzo»: se queda la resolución elegida y recorta por donde diga `encuadre`.
     - «rellenar con negro» y «rellenar difuminado»: la entrada entera, sin recortar, con bandas que el modelo verá.
   - **Control del recorte:** `encuadre` (centro, arriba, abajo, izquierda, derecha o «según la máscara», que centra el recorte en la persona de `mascara`, unión de todos los fotogramas para que no se mueva). La salida `vista_previa` enseña el primer fotograma con lo que se queda en verde, lo que se corta oscurecido y la persona en amarillo. `info` avisa si se pierde más de un 5 % de un lado o si la persona no cabe entera.
-  - La salida `imagen` es la entrada ajustada al lienzo, sin estirar: la que va al nodo de vídeo. H3 estira la imagen de partida al lienzo, y Viggle recorta por su cuenta el clip que no le llega a 832×480. Las referencias no pasan por aquí: H3 y Viggle las escalan sin recortar.
+  - La salida `imagen` es la entrada ajustada al lienzo, sin estirar: la que va al nodo de vídeo. H3 estira la imagen de partida al lienzo, y Viggle recorta por su cuenta el clip que no le llega a 832×480. Las referencias no pasan por aquí: H3 y Viggle las escalan sin recortar, pero redondean cada lado a 32 px (deforma un 1-3 %).
 
 Tests locales, sin API: `python3 tests/test_prompt_studio.py` y `python3 tests/test_resolution.py`.
 
