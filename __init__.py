@@ -4,7 +4,7 @@ Nodos custom de ComfyUI — github.com/osuvense/comfyui-rafa-nodes
 
 Nodos incluidos:
 - ResolutionPreset:           selector de resoluciones predefinidas para FLUX, ZIT y WAN (lista fija; lo usan workflows y bot)
-- RafaResolution:             resoluciones v3: las lee de los perfiles .md de modelos y video (fuera del repo); puente que adapta el lienzo a la imagen o al video de partida sin estirar
+- RafaResolution:             resoluciones v3.1: perfiles .md de modelos y video (fuera del repo); puente que adapta el lienzo a la imagen o al video de partida sin estirar, con control del recorte y vista previa
 - RafaPromptStudio:           prompts v2 (Prompt Studio): perfiles .md de modelos, léxicos y personajes fuera del repo
 - RafaPromptStudioFreeFuse:   Prompt Studio para FreeFuse (hasta 4 personajes, prompt por bloques, spans literales)
 - RafaFreeFuseSpans:          spans, fondo y adapters para FreeFuseConceptMap, recalculados desde el prompt aprobado
