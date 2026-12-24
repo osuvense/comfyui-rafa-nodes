@@ -38,7 +38,9 @@ estetica.md          estética por defecto
 Cada perfil lleva cabecera YAML entre `---` y cuerpo markdown; los archivos que empiezan por `_` se ignoran. Un perfil nuevo aparece al refrescar las definiciones de nodos.
 
 - **Prompt Studio (Rafa)** (`RafaPromptStudio`, `rafa_prompt_studio.py`): escena + base + léxico + hasta tres personajes → `prompt`, `negative` y `razonamiento` (con avisos). Claude escribe la escena con marcadores `[P1]`-`[P3]` y el código pone el trigger y la class de cada personaje. Bloqueo duro de términos que sugieran menores. Caché por hash de inputs y del contenido de los perfiles; prompt caching de Anthropic; sin widgets dinámicos de display.
-- **Resolución (Rafa)** (`RafaResolution`, `rafa_resolution.py`): desplegable con las `resoluciones` de todos los perfiles de modelo (`[ancho, alto]` o `[ancho, alto, "nombre"]`) y orientación tal cual / vertical / horizontal. Al ejecutar no lee archivos: el tamaño sale de la etiqueta.
+- **Resolución (Rafa)** (`RafaResolution`, `rafa_resolution.py`; v3 del 24/12/2026): desplegable con las `resoluciones` de los perfiles de `modelos/` y de `video/` (`[ancho, alto]` o `[ancho, alto, "nombre"]`) y orientación tal cual / vertical / horizontal / según la entrada. Al ejecutar no lee archivos: el tamaño sale de la etiqueta.
+  - **Puente con la entrada:** con una imagen, o los fotogramas de un vídeo, en `imagen`, el lienzo sigue su orientación. Con el ajuste «lienzo a la entrada» sigue también su proporción, con los megapíxeles de la resolución elegida y los lados en el múltiplo del modelo (el mayor de 64, 32, 16 u 8 que divide la resolución elegida). Con «cortar al lienzo» se queda la resolución elegida.
+  - La salida `imagen` es la entrada recortada al centro y escalada al lienzo, sin estirar: la que va al nodo de vídeo (el de imagen a vídeo de H3 estira la imagen al lienzo). `info` dice qué se hizo. Sin `imagen`, sale lo mismo que en la v2.
 
 Tests locales, sin API: `python3 tests/test_prompt_studio.py` y `python3 tests/test_resolution.py`.
 
