@@ -123,17 +123,18 @@ def imagen_np(rel: str, lado: int = 1024):
 
 def preparar_video(rel: str, movimiento: str = "", segmentos: int = 1, intensidad: str = "intensa",
                    camara: str = "fija", con_audio: bool = True, seed: int = 0) -> Dict[str, Any]:
-    """Prompt de video y de audio con el mismo codigo del nodo (Claude ve la imagen). Sin GPU."""
+    """Prompt de MiniMax H3 (imagen a vídeo) con el mismo código del nodo (Claude ve la imagen). Sin GPU.
+    Desde el 25/12/2026 el nodo escribe para H3: un solo texto para imagen y sonido. 'segmentos' y 'con_audio' ya no
+    se usan; las claves de antes (prompt_video, ...) siguen para la web de la app hasta que se rehaga."""
     rec = receta(rel)
-    out = rv.RafaPromptVideo().generar(
-        movimiento=movimiento, perfil_video="wan22_i2v", camara=camara, intensidad=intensidad, nsfw="explicit",
-        duracion_s=3.4, con_audio=con_audio, creatividad=0.7, seed=seed, imagen=imagen_np(rel),
-        receta=json.dumps(rec, ensure_ascii=False), segmentos=segmentos)
-    claves = ["prompt_video", "negative_video", "prompt_audio", "negative_audio", "razonamiento", "segmentos"]
-    res = dict(zip(claves, out))
-    res["segmentos"] = json.loads(res["segmentos"] or "[]")
-    res["receta"] = rec
-    return res
+    prompt_h3, negativo, fotogramas, guion, razonamiento = rv.RafaPromptVideo().generar(
+        modo=rv.I2V, peticion=movimiento, dialogo="", hablar=rv.SOLO_SONIDOS, acento=rv.SEGUN_FICHA, camara=camara,
+        intensidad=intensidad, nsfw="explicit", duracion_s=10.0, tiempos=rv.MARCAS_AUTO, musica=rv.MUSICA_NINGUNA,
+        creatividad=0.7, seed=seed, imagen=imagen_np(rel), receta=json.dumps(rec, ensure_ascii=False))
+    return {"prompt_h3": prompt_h3, "negativo": negativo, "fotogramas": fotogramas, "guion": guion,
+            "razonamiento": razonamiento, "receta": rec,
+            "prompt_video": prompt_h3, "negative_video": negativo, "prompt_audio": "", "negative_audio": "",
+            "segmentos": [prompt_h3]}
 
 
 # ---------- ComfyUI (el pod) ----------

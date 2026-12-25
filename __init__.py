@@ -4,14 +4,14 @@ Nodos custom de ComfyUI — github.com/osuvense/comfyui-rafa-nodes
 
 Nodos incluidos:
 - ResolutionPreset:           selector de resoluciones predefinidas para FLUX, ZIT y WAN (lista fija; lo usan workflows y bot)
-- RafaResolution:             resoluciones v3.1: perfiles .md de modelos y video (fuera del repo); puente que adapta el lienzo a la imagen o al video de partida sin estirar, con control del recorte y vista previa
+- RafaResolution:             resoluciones v3.2: perfiles .md de modelos y video (fuera del repo), con el multiplo y la rejilla de fotogramas del modelo; puente que adapta el lienzo a la imagen o al video de partida sin estirar, con control del recorte, vista previa, mascara recortada igual y lienzo forzado
 - RafaPromptStudio:           prompts v2 (Prompt Studio): perfiles .md de modelos, léxicos y personajes fuera del repo
 - RafaPromptStudioFreeFuse:   Prompt Studio para FreeFuse (hasta 4 personajes, prompt por bloques, spans literales)
 - RafaFreeFuseSpans:          spans, fondo y adapters para FreeFuseConceptMap, recalculados desde el prompt aprobado
 - RafaRepartoFreeFuse:        reparto de personajes (1-4, «cuantos») + carga de sus LoRAs con FreeFuseLoRALoader
 - RafaElencoLoras:            LoRA y fuerza de cada personaje, para los huecos del Reparto en «auto»
 - RafaCargarReceta:           como Load Image, y además lee del PNG la receta (escena, prompt, personajes) para animarla
-- RafaPromptVideo:            prompt de vídeo I2V (movimiento + cámara) y de audio (MMAudio) desde la imagen y su receta
+- RafaPromptVideo:            prompt de MiniMax H3 (imagen a vídeo, texto a vídeo y los swaps de Viggle y Ref2VA) desde la imagen o el clip, su receta y las fichas de voz; valida el formato
 - RafaIdeas / RafaElegirIdea: tandas de ideas de escena (Claude) con historial para no repetir y encadenar; selector para la escena
 - ClaudePromptGenerator:      generador de prompts v1 (legacy; lo importa el bot v2)
 - ClaudeDatasetProfiler:      perfilado/auditoría de un dataset (nodo 1 del sistema de captioning post-shift)

@@ -14,6 +14,8 @@ meta.add_text("prompt", json.dumps({"3": {"class_type": "RafaPromptStudio", "inp
 Image.new("RGB", (64, 96), (90, 60, 40)).save(os.path.join(D, "krea", "a.png"), pnginfo=meta)
 os.makedirs(os.path.join(D, "_diag")); Image.new("RGB", (8, 8)).save(os.path.join(D, "_diag", "x.png"))
 from app import servidor as S
+# Sin pod: que no cuente el _pod.json que deje la app en esta máquina (25/12/2026)
+S.POD_PATH = os.path.join(tempfile.mkdtemp(), "_pod.json"); os.environ.pop("RAFA_COMFY_URL", None)
 OK = 0
 def check(c, m):
     global OK
@@ -25,12 +27,16 @@ try:
 except ValueError:
     OK += 1
 r = S.receta("krea/a.png"); check(r["escena"] == "Alfa en un sofa" and r["personajes"] == ["alfa"], r)
-PV = "The heavy man on the sofa rocks his hips in a steady fast rhythm, belly bouncing, moaning with his mouth open, his body pressing into the cushions, sweat on his skin."
-fake = base_t.FakeClient([json.dumps({"accion_vista": "x", "personas": 1, "prompt_video": PV, "negative_extra": "",
-                                      "prompt_audio": "male moans, sofa creaking", "negative_audio": "", "razonamiento": "ok"})])
+import rafa_video as rv
+PV = (rv.PRIMERA_LINEA_I2V + "\n\nintegrated_multimodal_description: [Shot 1] The heavy man on the sofa rocks his hips in a steady "
+      "fast rhythm, belly bouncing, moaning with his mouth open, his body pressing into the cushions, sweat on his skin. "
+      "The camera holds a static shot. " + rv.FRASE_ADULTOS + "\noverall_soundscape: Sofa creaking, his moans.\nnon_diegetic_music: N/A")
+fake = base_t.FakeClient([json.dumps({"accion_vista": "x", "personas": 1, "prompt_h3": PV, "negative_extra": "",
+                                      "guion": "0-10 s: se mueve en el sofá.", "dialogos": [], "razonamiento": "ok"})])
 rps.anthropic = types.SimpleNamespace(Anthropic=lambda api_key: fake); os.environ["ANTHROPIC_API_KEY"] = "k"
 p = S.preparar_video("krea/a.png")
-check(p["prompt_video"].startswith("The heavy man") and p["segmentos"] and p["receta"]["origen"].startswith("studio"), p)
+check("The heavy man" in p["prompt_h3"] and p["prompt_video"] == p["prompt_h3"] and p["fotogramas"] == 243
+      and p["receta"]["origen"].startswith("studio"), p)
 check(fake.calls[0]["messages"][0]["content"][0]["type"] == "image", "la imagen va a Claude")
 from fastapi.testclient import TestClient
 c = TestClient(S.app)

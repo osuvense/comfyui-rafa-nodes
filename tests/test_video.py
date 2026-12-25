@@ -108,136 +108,237 @@ Image.new("RGB", (8, 8)).save(png, pnginfo=meta)
 rec = rr.receta_de_png(png)
 check(rec["prompt"] == "PROMPT-A" and rec["archivo"] == "x.png", rec)
 
-# ---------- prompt de video ----------
+# ---------- prompt de vídeo para MiniMax H3 (v2, 25/12/2026) ----------
+import numpy as np
+
 check(rv.terminos_bloqueados("un chaval") == ["chaval"], "bloqueo ES")
 check("young" in rv.terminos_bloqueados("young man"), "bloqueo EN")
-
-neg = rv.montar_negative(rv.WAN_NEG_DEFAULT, "woman, breasts", grupo=True)
-check(rv.WAN_NEG_GRUPO not in neg and "woman, breasts, young" in neg and neg.count("woman") == 1, neg)
-check(all(x in neg for x in ("teen", "girl", "feminine", "new face")), "negativo de adultos fijo")
+check("chiquillo" in rv.terminos_bloqueados("ven aquí, chiquillo"), "chiquillo bloqueado")
+check(rv.terminos_bloqueados("ven aquí, quiyo") == [], "quiyo no se bloquea")
 check(rv.terminos_bloqueados("a woman with breasts") == ["breasts", "woman"], "femenino bloqueado en positivos")
-check(rv.anclar_adultos("Two men kiss.", True).endswith("All the people in the scene are adult men."), "anclaje grupo")
-check(rv.anclar_adultos("An adult man smiles.", False) == "An adult man smiles.", "anclaje ya presente")
-neg = rv.montar_negative(rv.WAN_NEG_DEFAULT, "", grupo=False)
-check(rv.WAN_NEG_GRUPO in neg, "solo: se queda")
+
+# rejilla de H3 y tiempos
+check([rv.fotogramas_h3(s) for s in (5, 10, 15, 20, 30)] == [124, 243, 362, 481, 719], "rejilla 17n+5")
+check(rv.en_rejilla_abajo(130) == 124 and rv.en_rejilla_abajo(4) == 0, "rejilla hacia abajo")
+check(rv.mmss(5.0) == "00:05.000" and rv.mmss(65.25) == "01:05.250", "mmss")
+mu = rv.muestrear_clip(124, 24, 6)
+check(len(mu) == 6 and mu[0] == (0, 0.0) and mu[-1][0] == 123, mu)
+
+# negativo
+neg = rv.montar_negativo("woman, extra arms")
+check(neg.startswith("woman, extra arms, young") and neg.count("woman") == 1 and "new face" in neg, neg)
+
+# plantillas
+check(rv.plantilla(rv.I2V).startswith(rv.PRIMERA_LINEA_I2V), "plantilla I2V")
+check(rv.plantilla(rv.REF2VA, "body_swap: ").startswith("body_swap: subject_definitions:"), "plantilla Ref2VA")
+
+BUENO = (rv.PRIMERA_LINEA_I2V + "\n\n"
+         "integrated_multimodal_description: [Shot 1] Live-action, photorealistic, phone-camera look: a heavyset older man "
+         "with a shaved head and a mustache sits naked on a sofa. He leans back and strokes his belly slowly, his chest "
+         "rising with each breath. The camera holds a static shot. At 00:05.000, he looks at the camera and the heavyset "
+         "older man (S1) whispers: <d>[Spanish] ¿Qué tá ehtá' hoy?… quiyo</d> His lips move with his words, and he keeps "
+         "stroking his belly. " + rv.FRASE_ADULTOS + "\n"
+         "overall_soundscape: Quiet living room ambience, his slow breathing.\n"
+         "non_diegetic_music: N/A")
+t, err, av = rv.validar_formato(BUENO, rv.I2V, 10.0, rv.MUSICA_NINGUNA, "", "fija")
+check(t == BUENO and not err and not av, (err, av))
+
+ROTO = ("overall_soundscape: Room tone.\n"
+        "integrated_multimodal_description: [Shot 1] A man sits. At 00:12.000, (S2) says: <d>Hola\n"
+        "non_diegetic_music: soft piano")
+t, err, av = rv.validar_formato(ROTO, rv.I2V, 10.0, rv.MUSICA_NINGUNA, "", "")
+check(t.startswith(rv.PRIMERA_LINEA_I2V + "\n\n"), t[:120])
+check(any("out of order" in e for e in err), err)
+check(any("Unbalanced" in e for e in err), err)
+check(any("past the end" in e for e in err), err)
+check(any("(S1), (S2)" in e for e in err), err)
+check("non_diegetic_music: N/A" in t and any("Música quitada" in a for a in av), (t, av))
+tr = rv._tramo(t, "integrated_multimodal_description")
+check(t[tr[0]:tr[1]].rstrip().endswith(rv.FRASE_ADULTOS), t)
+
+_, err2, _ = rv.validar_formato(rv.PRIMERA_LINEA_I2V + "\n\nintegrated_multimodal_description: [Shot 1] x <d>hola</d>. "
+                                + rv.FRASE_ADULTOS + "\noverall_soundscape: x\nnon_diegetic_music: N/A", rv.I2V, 10.0)
+check(any("language tag" in e for e in err2), err2)
+_, err3, _ = rv.validar_formato("integrated_multimodal_description: [Shot 1] At 00:05.000, a. At 00:02.000, b. "
+                                + rv.FRASE_ADULTOS + "\noverall_soundscape: x\nnon_diegetic_music: N/A", rv.T2V, 10.0)
+check(any("increase" in e for e in err3), err3)
+t4, _, av4 = rv.validar_formato("integrated_multimodal_description: [Shot 1] Two men kiss.\noverall_soundscape: x\n"
+                                "non_diegetic_music: N/A", rv.T2V, 5.0, camara="fija")
+check(("The camera holds a static shot. " + rv.FRASE_ADULTOS) in t4 and any("Cámara fija" in a for a in av4), t4)
+
+VIG = ("subject_definitions: <Video 1> is the source video for the editing task. <Picture 1> is a frame of the target "
+       "video from [Shot 1]. <Subject 1> is a heavyset older man as shown in <Picture 1>.\n"
+       "summary: [video editing + audio reuse] The target video is an edited version of <Video 1>, with <Subject 1> "
+       "replacing the performer.\n"
+       "retention_analysis: <Video 1> (motion, camera and timing): fully_preserved.\n"
+       "detailed_description: Live-action. [Shot 1] <Subject 1> rides slowly. " + rv.FRASE_ADULTOS + "\n"
+       "overall_soundscape: The sound of <Video 1>.\n"
+       "non_diegetic_music: N/A")
+VIG_OK = VIG.replace(", with <Subject 1> replacing the performer", "")
+_, err5, _ = rv.validar_formato(VIG, rv.VIGGLE, 5.17)
+check(any("never give orders" in e and "replacing" in e for e in err5), err5)
+_, err6, _ = rv.validar_formato(VIG_OK, rv.VIGGLE, 5.17)
+check(not err6, err6)
+t7, _, av7 = rv.validar_formato(VIG_OK, rv.REF2VA, 5.17, prefijo="body_swap: ")
+check(t7.startswith("body_swap: subject_definitions:") and any("Prefijo" in a for a in av7), t7[:60])
+
+
+def JH(prompt, guion="0-10 s: se recuesta y susurra.", **extra):
+    d = {"accion_vista": "x", "personas": 1, "prompt_h3": prompt, "negative_extra": "", "guion": guion,
+         "dialogos": [], "razonamiento": "ok"}
+    d.update(extra)
+    return json.dumps(d)
+
 
 receta = rr.extraer_receta(grafo(STUDIO_INPUTS))
-pet = rv.construir_peticion(receta, "que se la meta más rápido", "fija", "intensa", "explicit", 3.4, True)
-check("Rafa's original scene request" in pet and "static camera" in pet and "fast" in pet, pet)
-pet = rv.construir_peticion({}, "", "auto", "media", "explicit", 3.4, False)
-check("none" in pet and "NO AUDIO" in pet, pet)
 
 
-def J(pv, ne="", pa="", na="", accion="x"):
-    return json.dumps({"accion_vista": accion, "prompt_video": pv, "negative_extra": ne,
-                       "prompt_audio": pa, "negative_audio": na, "razonamiento": "ok"})
-
-
-PV = ("The heavy man on the right keeps thrusting his hips hard into the man lying on his back, a steady fast "
-      "rhythm, his belly bouncing with each thrust, the man below moaning with his mouth open, his body rocking "
-      "on the sofa.")
-
-
-def run(replies, **over):
-    fake = base_t.FakeClient(replies)
+def run(replies, fake_cls=None, **over):
+    fake = (fake_cls or base_t.FakeClient)(replies)
     rps.anthropic = types.SimpleNamespace(Anthropic=lambda api_key: fake)
-    args = dict(movimiento="", perfil_video="wan22_i2v", camara="fija", intensidad="media", nsfw="explicit",
-                duracion_s=3.4, con_audio=True, creatividad=0.7, seed=0, imagen=None,
-                receta=json.dumps(receta), api_key="k")
+    args = dict(modo=rv.I2V, peticion="", dialogo="", hablar=rv.SOLO_SONIDOS, acento=rv.SEGUN_FICHA, camara="fija",
+                intensidad="media", nsfw="explicit", duracion_s=10.0, tiempos=rv.MARCAS_AUTO, musica=rv.MUSICA_NINGUNA,
+                creatividad=0.7, seed=0, imagen=None, receta=json.dumps(receta), api_key="k",
+                modelo_claude="claude-sonnet-4-6")
     args.update(over)
     return rv.RafaPromptVideo().generar(**args), fake
 
 
-out, fake = run([J(PV, "woman", "skin slapping, heavy breathing, male moans", "female voice")])
-pv, nv, pa, na, raz, segs = out
-check(json.loads(segs) == [pv], segs)
-check("adult men" in pv, "anclaje en el prompt: " + pv)
+out, fake = run([JH(BUENO)])
+p, neg, frames, guion, raz = out
+check(p == BUENO and frames == 243 and guion.startswith("0-10") and "young" in neg, out)
 regs = [json.loads(l) for l in open(os.path.join(REG_DIR, "prompt_video.jsonl"))]
-check(regs and regs[-1]["prompt_video"] == pv and "young" in regs[-1]["negative_video"], "registro de prompts")
-check(pv.endswith("No zoom.") or "static camera" in pv.lower(), "camara fija anadida: " + pv)
-check("woman" in nv and rv.WAN_NEG_GRUPO not in nv, nv)  # 2 personajes -> grupo
-check(pa.startswith("skin") and na.startswith("music") and na.count("female voice") == 1, na)
-check("Sin imagen conectada" in raz and "No hay perfil video" in raz, raz)
+check(regs[-1]["prompt_h3"] == p and regs[-1]["modo"] == rv.I2V, "registro de prompts")
+check("Sin imagen conectada" in raz and "No hay perfil video/h3_10eros.md" in raz, raz)
 sys_txt = fake.calls[0]["system"][0]["text"]
-check("AUDIO MODEL" in sys_txt and "Wan 2.2" in sys_txt, "system por defecto")
+check("MiniMax H3" in sys_txt and "MODE: imagen a vídeo" in sys_txt and rv.PRIMERA_LINEA_I2V in sys_txt, sys_txt[:300])
+pet = fake.calls[0]["messages"][0]["content"][-1]["text"]
+check("243 frames" in pet and "every 5 seconds" in pet and "No words at all" in pet
+      and "Rafa's original scene request" in pet, pet)
+check("CHARACTERS" in pet and "Alfa" in pet and fake.calls[0]["max_tokens"] == rv.MAX_TOKENS, pet)
 
-# trigger nombrado -> aviso
-out, _ = run([J("Alfa thrusts hard into Gamma, fast rhythm, belly bouncing, moaning, sofa rocking, fixed camera, "
-                "bodies moving together, sweat on the skin, hands gripping the cushions.")])
-check("trigger «Alfa»" in out[4], out[4])
+# formato roto -> vuelve a Claude una vez y se queda el bueno; si sigue roto, sale reparado con aviso
+out, fake = run([JH(ROTO), JH(BUENO)])
+check(len(fake.calls) == 2 and out[0] == BUENO, "reintento por formato")
+check("out of order" in fake.calls[1]["messages"][-1]["content"], fake.calls[1]["messages"][-1]["content"])
+out, fake = run([JH(ROTO), JH(ROTO)])
+check("Formato sin arreglar" in out[4] and out[0].startswith(rv.PRIMERA_LINEA_I2V), out[4])
 
-# sin audio
-out, _ = run([J(PV, "", "should be dropped", "x")], con_audio=False)
-check(out[2] == "" and out[3] == "", "sin audio vacio")
-
-# bloqueo: reintenta y luego falla
+# bloqueo: «young» en la voz -> reintenta y luego falla; «niño» dentro de <d> se corrige al reintentar
+young = BUENO.replace("the heavyset older man (S1) whispers", "the young-sounding man (S1) whispers")
 try:
-    run([J("a young man " + PV), J("a young man " + PV)])
-    check(False, "debia bloquear")
+    run([JH(young), JH(young)])
+    check(False, "debía bloquear")
 except RuntimeError as e:
     check("bloqueado" in str(e), str(e))
-out, fake = run([J("a young man " + PV), J(PV)])
-check(len(fake.calls) == 2 and "young" not in out[0], "reintento corrige")
-
-# peticion con termino prohibido -> ni llama a la API
+nino = BUENO.replace("¿Qué tá ehtá' hoy?… quiyo", "ven, niño")
+out, fake = run([JH(nino), JH(BUENO)])
+check(len(fake.calls) == 2 and "niño" not in out[0], "reintento corrige")
 try:
-    run([J(PV)], movimiento="que el chaval se mueva")
-    check(False, "debia rechazar")
+    run([JH(BUENO)], dialogo="hola chaval")
+    check(False, "debía rechazar")
+except ValueError:
+    OK += 1
+try:
+    run([JH(BUENO)], modo=rv.T2V)
+    check(False, "texto a vídeo sin petición")
 except ValueError:
     OK += 1
 
-# perfiles de video/audio desde .md
-os.makedirs(os.path.join(PERF, "video"), exist_ok=True)
-os.makedirs(os.path.join(PERF, "audio"), exist_ok=True)
-open(os.path.join(PERF, "video", "wan22_i2v.md"), "w").write(
-    "---\nnombre: Wan perfil\nnegative: NEGBASE\n---\nREGLAS DEL PERFIL\n## Historial\n- nada\n")
-open(os.path.join(PERF, "audio", "mmaudio.md"), "w").write("---\nnegative: music\n---\nAUDIO DEL PERFIL\n")
-out, fake = run([J(PV, "woman", "moans", "music, speech")])
-s = fake.calls[0]["system"][0]["text"]
-check("REGLAS DEL PERFIL" in s and "Historial" not in s and "AUDIO DEL PERFIL" in s, s[:200])
-check(out[1].startswith("NEGBASE, woman, young") and out[3] == "music, speech", out)
-check(rv.opciones("video", "x") == ["wan22_i2v"], "opciones")
+# trigger nombrado -> aviso
+out, _ = run([JH(BUENO.replace("a heavyset older man", "Alfa, a heavyset older man"))])
+check("nombra «Alfa»" in out[4], out[4])
 
-# imagen -> base64 en el mensaje
-import numpy as np
-img = np.zeros((1, 16, 16, 3), dtype="float32")
-out, fake = run([J(PV)], imagen=img)
+# rechazo de la API -> error claro
+try:
+    run([(JH(BUENO), "refusal")])
+    check(False, "refusal")
+except RuntimeError as e:
+    check("no ha querido" in str(e), str(e))
+
+# fallback del servidor en los 5.x, sin temperatura; si la API no lo admite, se reintenta sin él y se recuerda
+out, fake = run([JH(BUENO)], modelo_claude="claude-sonnet-5-5")
+k0 = fake.calls[0]
+check(k0.get("extra_headers", {}).get("anthropic-beta") == rv.BETA_FALLBACK and k0["extra_body"]["fallbacks"] == "default"
+      and "temperature" not in k0, list(k0))
+
+
+class Rechaza(base_t.FakeClient):
+    def create(self, **kw):
+        if "extra_headers" in kw:
+            self.calls.append(kw)
+            raise Exception("Error 400: fallbacks is not supported for this model")
+        return super().create(**kw)
+
+
+out, fake = run([JH(BUENO)], fake_cls=Rechaza, modelo_claude="claude-sonnet-5-5")
+check(len(fake.calls) == 2 and "extra_headers" not in fake.calls[1] and out[0] == BUENO, [list(c) for c in fake.calls])
+check("claude-sonnet-5-5" in rv._SIN_FALLBACK, "recordado")
+rv._SIN_FALLBACK.clear()
+
+# voz y acento desde la ficha; el acento elegido manda; las frases de Rafa mandan sobre «hablar»
+open(os.path.join(PERF, "personajes", "delta.md"), "w").write(
+    "---\nid: delta\ntrigger: Delta\nclass: heavyset older man\nvoz: \"a deep voice\"\nacento: andaluz\n"
+    "habla: \"de Huelva\"\n---\n# Delta\n")
+rd = json.dumps({"escena": "x", "personajes": ["delta"]})
+out, fake = run([JH(BUENO)], receta=rd)
+pet = fake.calls[0]["messages"][0]["content"][-1]["text"]
+check("voice phrase «a deep voice»" in pet and "Andalusian" in pet and "de Huelva" in pet, pet)
+out, fake = run([JH(BUENO)], receta=rd, acento=rv.CASTELLANO)
+check("Castilian" in fake.calls[0]["messages"][0]["content"][-1]["text"], "acento forzado")
+out, fake = run([JH(BUENO)], dialogo="S1, susurrando: No pares", hablar=rv.SOLO_SONIDOS)
+pet = fake.calls[0]["messages"][0]["content"][-1]["text"]
+check("S1, susurrando: No pares" in pet and "No words at all" not in pet, pet)
+out, fake = run([JH(BUENO)], hablar=rv.PROPONE)
+check("Propose a few short lines" in fake.calls[0]["messages"][0]["content"][-1]["text"], "propone")
+
+# imagen -> JPEG en el mensaje, antes del texto
+out, fake = run([JH(BUENO)], imagen=np.zeros((1, 16, 16, 3), dtype="float32"))
 c = fake.calls[0]["messages"][0]["content"]
-check(c[0]["type"] == "image" and c[1]["type"] == "text", "imagen en el mensaje")
+check(c[0]["type"] == "image" and c[0]["source"]["media_type"] == "image/jpeg" and c[-1]["type"] == "text", "imagen")
 
-# grupo por el numero de personas que ve Claude (receta sin personajes)
-d = json.loads(J(PV)); d["personas"] = 3
-r = rv.postprocesar(d, {}, "fija", False, {}, {})
-check(rv.WAN_NEG_GRUPO not in r["negative_video"], "grupo por personas")
-d["personas"] = 1; d["prompt_video"] = "The bald man smiles and rubs his belly. Static camera."
-r = rv.postprocesar(d, {}, "fija", False, {}, {})
-check(rv.WAN_NEG_GRUPO in r["negative_video"], "solo: se queda")
+# swap con Viggle: 6 fotogramas del clip y el pintado; fotogramas del clip; sonido, a quién y boca en la petición
+clip = np.zeros((124, 48, 80, 3), dtype="float32")
+ref = np.zeros((1, 64, 40, 3), dtype="float32")
+out, fake = run([JH(VIG_OK)], modo=rv.VIGGLE, clip_guia=clip, fps=24.0, ref_1=ref, personajes="alfa", receta="",
+                a_quien="el que está tumbado", boca="00:01.500")
+c = fake.calls[0]["messages"][0]["content"]
+check(len([x for x in c if x["type"] == "image"]) == 7 and out[2] == 124, out[2])
+pet = c[-1]["text"]
+check("<Picture 1> is the image shown after the frames" in pet and "kept: <Audio 1>" in pet and "MOUTH TIMINGS" in pet
+      and "el que está tumbado" in pet and "frame at 00:05.125" in pet, pet)
+check("MODE: swap con Viggle" in fake.calls[0]["system"][0]["text"], "system Viggle")
+try:
+    run([JH(VIG_OK)], modo=rv.VIGGLE, receta="")
+    check(False, "swap sin clip")
+except ValueError:
+    OK += 1
+out, _ = run([JH(VIG_OK)], modo=rv.VIGGLE, clip_guia=np.zeros((130, 48, 80, 3), dtype="float32"), fps=30.0,
+             personajes="alfa", receta="")
+check(out[2] == 124 and "130 fotogramas" in out[4] and "30 fps" in out[4], out[4])
+out, fake = run([JH(VIG_OK)], modo=rv.REF2VA, clip_guia=clip, ref_1=ref, ref_2=ref, ref_3=ref, ref_4=ref,
+                personajes="alfa", receta="")
+check(out[0].startswith("body_swap: ") and "<Picture 1> to <Picture 4>" in fake.calls[0]["messages"][0]["content"][-1]["text"],
+      out[0][:40])
 
-# personajes: como son, segun su perfil
-info = rv.personajes_info({"personajes": ["alfa"]})
-check(info and info[0].startswith("Alfa"), info)
-pet = rv.construir_peticion({"personajes": ["alfa"], "escena": "x"}, "", "fija", "media", "explicit", 3.4, False)
-check("CHARACTERS IN THE IMAGE" in pet, pet)
-d = json.loads(J("The muscular man thrusts hard, belly bouncing, moaning, fixed camera, bodies rocking, steady rhythm."))
-r = rv.postprocesar(d, {"personajes": ["alfa"]}, "fija", False, {}, {})
-check(any("muscular" in a for a in r["avisos"]), r["avisos"])
+# perfiles de video/ desde .md; un perfil de otro modo avisa
+os.makedirs(os.path.join(PERF, "video"), exist_ok=True)
+open(os.path.join(PERF, "video", "h3_10eros.md"), "w").write(
+    "---\nnombre: H3 perfil\nmodo: [imagen a vídeo, texto a vídeo]\n---\nREGLAS DEL PERFIL\n## Historial\n- nada\n")
+out, fake = run([JH(BUENO)])
+s = fake.calls[0]["system"][0]["text"]
+check("REGLAS DEL PERFIL" in s and "Historial" not in s and "H3 perfil" in s, s[-300:])
+out, _ = run([JH(VIG_OK)], modo=rv.VIGGLE, clip_guia=clip, personajes="alfa", receta="", perfil_video="h3_10eros")
+check("no para «swap con Viggle»" in out[4], out[4])
 
-# segmentos (video largo)
-def JS(segs):
-    return json.dumps({"accion_vista": "x", "prompt_video": segs[0], "negative_extra": "", "prompt_audio": "moans",
-                       "negative_audio": "", "segmentos": segs, "razonamiento": "ok"})
-rec_prev = dict(receta, video={"segmentos_previos": ["seg A", "seg B"]})
-out, fake = run([JS([PV, PV + " faster", PV + " climax"])], segmentos=3, receta=json.dumps(rec_prev))
-check(len(json.loads(out[5])) == 3, out[5])
-s0 = fake.calls[0]["system"][0]["text"]; m0 = fake.calls[0]["messages"][0]["content"][-1]["text"]
-check("LONG VIDEO" in s0 and "3 segments" in m0 and "1. seg A" in m0, m0)
-out, _ = run([JS([PV, PV + " The men surrounding him stroke faster.", PV])], segmentos=3)
-check("Tramo 2" in out[4] and "surrounding" in out[4], out[4])
-check("ONLY THE PEOPLE YOU SEE" in fake.calls[0]["system"][0]["text"], "regla en el system")
-out, _ = run([JS([PV, PV])], segmentos=3)
-check("Pedidos 3 segmentos, llegaron 2" in out[4], out[4])
-out, fake = run([J(PV)])
-check("LONG VIDEO" not in fake.calls[0]["system"][0]["text"], "sin segmentos")
+# entradas: los valores por defecto que eligió Rafa (25/12) y las salidas
+it = rv.RafaPromptVideo.INPUT_TYPES()
+req, opt = it["required"], it["optional"]
+check(req["hablar"][1]["default"] == rv.SOLO_SONIDOS and req["acento"][1]["default"] == rv.SEGUN_FICHA
+      and req["musica"][1]["default"] == rv.MUSICA_NINGUNA and opt["audio_clip"][1]["default"] == rv.CONSERVAR,
+      "defectos de Rafa")
+check(opt["perfil_video"][0][0] == rv.AUTO and "h3_10eros" in opt["perfil_video"][0], opt["perfil_video"][0])
+check(rv.RafaPromptVideo.RETURN_NAMES == ("prompt_h3", "negativo", "fotogramas", "guion", "razonamiento"), "salidas")
 
 # Prompt Studio registra la receta al generar
 before = sum(1 for _ in open(REG))

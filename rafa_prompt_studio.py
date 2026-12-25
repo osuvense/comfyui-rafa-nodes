@@ -428,7 +428,9 @@ def build_variable(nsfw: str, encuadre: str, estilo: str, variants: int,
 # Compat 'temperature' (copiado del nodo viejo, § 5.10)
 # ============================================================
 
-_TEMP_DEPRECATED_PREFIXES = ("claude-sonnet-5", "claude-opus-4-8", "claude-opus-4-7")
+# Modelos que rechazan temperature (400): skill claude-api, tabla de razonamiento, 25/12/2026
+_TEMP_DEPRECATED_PREFIXES = ("claude-sonnet-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7",
+                             "claude-fable", "claude-mythos", "claude-haiku-5")
 _TEMP_UNSUPPORTED_MODELS: set = set()
 _SDK_HAS_TEMPERATURE = None
 

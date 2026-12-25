@@ -1,32 +1,37 @@
 # -*- coding: utf-8 -*-
 """
-rafa_video.py — Cargar imagen con receta (Rafa) + Prompt de video (Rafa)
+rafa_video.py — Cargar imagen con receta (Rafa) + Prompt de vídeo (Rafa) para MiniMax H3
 Parte del repo comfyui-rafa-nodes - github.com/osuvense/comfyui-rafa-nodes
 
-Para animar una imagen que ya gusta sin escribir el prompt de video a mano:
+v2 (25/12/2026): rehecho para MiniMax H3 (10Eros-Max) y sus swaps. Diseño, fuera del repo:
+proyectos/video/_trabajo/nodo_prompt_h3/diseno.md. Hasta el 20/12 escribía para Wan 2.2
+(movimiento y cámara) y, aparte, el sonido para MMAudio; los dos salieron del frente. H3 hace
+imagen y sonido en la misma pasada con un solo texto estructurado:
 
-  Cargar imagen con receta ──IMAGE──────────────► (WanImageToVideo / el WF de video)
-           │ receta (JSON)                 ┌────► prompt_video ──► CLIPTextEncode (+)
-           └──────────────► Prompt de video┼────► negative_video ► WanVideoNAG / CLIPTextEncode (-)
-                 movimiento ─┘   (Claude,  ├────► prompt_audio ──► MMAudioSampler.prompt
-                 (Rafa, ES)      con la    └────► negative_audio ► MMAudioSampler.negative_prompt
-                                 imagen)
+  Cargar imagen con receta ─IMAGE─► Resolución (Rafa) ─imagen─► MiniMaxH3ImageToVideo.first_frame
+           │ receta                       │ └ width / height ─────► width / height
+           └───────────► Prompt de vídeo ◄┘ imagen (la misma que ve H3)
+                            ├ prompt_h3 ─► prompt
+                            ├ fotogramas ► length
+                            ├ guion (en español, para leer) ► Show Text
+                            └ negativo (solo si el flujo usa CFGGuider; con BasicGuider no actúa)
 
-- La receta (rafa_receta.py) da la intencion: la escena que pidio Rafa y el prompt
-  con que se hizo la imagen. Claude VE la imagen (la composicion real: quien esta
-  donde y que esta haciendo) y escribe un prompt de MOVIMIENTO y CAMARA para I2V,
-  que continua la accion que ya muestra la imagen, mas el prompt de audio que la
-  acompana (MMAudio) heredando la misma escena.
-- Como escribir para cada modelo vive en perfiles .md fuera del repo:
-    <RAFA_PERFILES_DIR>/video/<id>.md   (p. ej. wan22_i2v.md)
-    <RAFA_PERFILES_DIR>/audio/<id>.md   (p. ej. mmaudio.md)
-  Si no existen, se usan las reglas por defecto de este archivo.
-- Wan no conoce los triggers de los LoRAs de imagen: el prompt de video nombra a
-  la gente por posicion y rasgos visibles, nunca por trigger.
-- Negative del video: el negative por defecto de Wan (en chino, del perfil) mas los
-  terminos que Claude anada para esta escena. A CFG 1 solo actua con NAG.
+Modos: imagen a vídeo, texto a vídeo, swap con Viggle y swap con Ref2VA (Alissonerdx).
+- Claude ve lo que va a ver H3: la imagen ya recortada por el nodo de resoluciones, o 6
+  fotogramas del clip guía con su segundo y las referencias en el orden en que entran a H3.
+- La receta (rafa_receta.py) da la intención; las fichas de personaje, el cuerpo y la voz
+  (claves voz, acento y habla de personajes/<id>.md).
+- Lo propio de cada modelo vive en perfiles .md fuera del repo:
+    <RAFA_PERFILES_DIR>/video/<id>.md   (h3_10eros, h3_viggle, h3_ref2va_alissonerdx)
+  El nodo de resoluciones lee de los mismos perfiles el múltiplo y la rejilla de fotogramas.
+- El código valida y repara el formato (primera línea, campos y su orden, <d>, hablantes,
+  marcas de tiempo, frase de adultos, música) y bloquea los términos prohibidos. Lo que no
+  repara vuelve una vez a Claude; si sigue mal, sale con su aviso.
+Valores por defecto (Rafa, 25/12/2026): sin diálogo escrito, solo gemidos y respiración;
+acento según la ficha (Frypex, andaluz escrito como se pronuncia); en el swap con Viggle se
+queda el sonido del clip; sin música de fondo.
 
-Logica en funciones sin ComfyUI (construir_*, postprocesar, ...) para la futura app.
+Lógica en funciones sin ComfyUI (construir_*, validar_formato, ...) para la app.
 """
 
 import base64
@@ -46,27 +51,76 @@ except ImportError:
 
 LOG = "[RafaVideo]"
 NINGUNO = rps.NINGUNO
-CAMARAS = ["fija", "auto", "push-in lento", "pull-out lento", "paneo lento", "orbita lenta", "mano"]
+AUTO = "auto"
+MODELO_DEFECTO = "claude-sonnet-5-5"  # el que Rafa usa en sus flujos (25/12/2026); lo fija la prueba sin pod
+MAX_TOKENS = 16000  # con el razonamiento de los modelos 5.x, 2.048 se quedaba corto
+FPS = 24
+
+I2V, T2V, VIGGLE, REF2VA = "imagen a vídeo", "texto a vídeo", "swap con Viggle", "swap con Ref2VA"
+MODOS = [I2V, T2V, VIGGLE, REF2VA]
+SWAPS = (VIGGLE, REF2VA)
+PERFIL_DEL_MODO = {I2V: "h3_10eros", T2V: "h3_10eros", VIGGLE: "h3_viggle", REF2VA: "h3_ref2va_alissonerdx"}
+
+SOLO_SONIDOS, FRASES, PROPONE = "solo sonidos", "las frases de diálogo", "Claude propone frases"
+HABLAR = [SOLO_SONIDOS, FRASES, PROPONE]
+SEGUN_FICHA = "según ficha"
+CASTELLANO, ANDALUZ, INGLES = "castellano", "andaluz escrito como se pronuncia", "inglés"
+ACENTOS = [SEGUN_FICHA, CASTELLANO, ANDALUZ, INGLES]
+_ACENTO_FICHA = {"andaluz": ANDALUZ, ANDALUZ: ANDALUZ, "castellano": CASTELLANO, "español": CASTELLANO,
+                 "inglés": INGLES, "ingles": INGLES, "english": INGLES}
+ACENTO_EN = {
+    CASTELLANO: "Castilian Spanish from Spain, written normally, with the [Spanish] tag.",
+    ANDALUZ: ("Andalusian Spanish written as it is pronounced, with the [Spanish] tag: dropped final s and aspirated s "
+              "(«¿Qué tá ehtá' hoy?», «dehde hase un rato»), «quiyo» as a friendly filler between adult men."),
+    INGLES: "English, with the [English] tag.",
+}
+
+CAMARAS = ["fija", "auto", "push-in lento", "pull-out lento", "paneo lento", "órbita lenta", "mano", "seguimiento", "POV"]
 CAMARA_EN = {
-    "fija": "static camera, locked-off tripod shot, no zoom",
+    "fija": "The camera holds a static shot.",
     "auto": "",
-    "push-in lento": "slow push-in towards the action",
-    "pull-out lento": "slow pull-out revealing the scene",
-    "paneo lento": "slow pan following the action",
-    "orbita lenta": "slow orbit around the subjects",
-    "mano": "handheld camera with slight natural shake",
+    "push-in lento": "The camera pushes in with small amplitude at slow speed toward the action.",
+    "pull-out lento": "The camera pulls out with small amplitude at slow speed.",
+    "paneo lento": "The camera pans at slow speed, following the action.",
+    "órbita lenta": "The camera makes a slow arc shot around the men.",
+    "mano": "The handheld camera shakes slightly.",
+    "seguimiento": "A tracking shot follows the action.",
+    "POV": "A POV shot from the eyes of one of the men (say whose).",
 }
 NSFW_LEVELS = rps.NSFW_LEVELS
 INTENSIDADES = ["suave", "media", "intensa"]
+MARCAS_AUTO, MARCAS_5, SIN_MARCAS, CORTES = "auto", "marcas cada 5 s", "sin marcas", "cortes de plano"
+TIEMPOS = [MARCAS_AUTO, MARCAS_5, SIN_MARCAS, CORTES]
+MUSICA_NINGUNA, MUSICA_CLAUDE = "ninguna", "Claude elige"
+MUSICAS = [MUSICA_NINGUNA, MUSICA_CLAUDE]
+CONSERVAR, NUEVO = "conservar", "nuevo"
+AUDIO_CLIP = [CONSERVAR, NUEVO]
 
-# Mismo bloqueo que Ideas, en ingles y en espanol (Rafa escribe el movimiento en espanol)
+FRASE_ADULTOS = "All the people in the scene are adult men."
+PRIMERA_LINEA_I2V = ("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) "
+                     "is fully referenced.")
+CAMPOS_BASE = ["integrated_multimodal_description", "overall_soundscape", "non_diegetic_music"]
+SECCIONES_REF = ["subject_definitions", "summary", "retention_analysis", "detailed_description",
+                 "overall_soundscape", "non_diegetic_music"]
+_TODOS_LOS_CAMPOS = "|".join(dict.fromkeys(CAMPOS_BASE + SECCIONES_REF))
+_CAMPO_RE = re.compile(rf"(?m)^[ \t]*(?:body_swap:[ \t]*)?({_TODOS_LOS_CAMPOS}):")
+_TS_RE = re.compile(r"\b(\d{2}):(\d{2})\.(\d{3})\b")
+_AT_RE = re.compile(r"\bAt (\d{2}):(\d{2})\.(\d{3})\b")
+_HABLANTE_RE = re.compile(r"\(S\d+(?:\s*,\s*S\d+)*\)")
+_D_RE = re.compile(r"<d>(.*?)</d>", re.S)
+_ORDENES_RE = re.compile(r"\b(replac\w*|swap\w*|change[sd]? into|instead of|turn(?:s|ed)? into)\b", re.I)
+_GENTE_NUEVA_RE = re.compile(r"\b(surround\w*|crowd|others|someone|somebody|another man (?:enters|approaches|arrives)|"
+                             r"approach\w* from|enters? the frame)\b", re.I)
+_CUERPO_INVENTADO = ("muscular", "athletic", "slim", "toned", "skinny", "lean", "ripped")
+_FIJA_RE = re.compile(r"\b(static|fixed camera|locked-off|does not move)\b", re.I)
+
+# Mismo bloqueo que Ideas, en inglés y en español (Rafa escribe la petición y las frases en español)
 _BLOQUEO_ES_RE = re.compile(
     r"\b(j[oó]ven(es)?|chic[oa]s?|chaval(es)?|niñ[oa]s?|adolescentes?|menor(es)? de edad|juvenil(es)?|"
-    r"crías?|muchach[oa]s?|imberbes?)\b", re.I)
-
+    r"crías?|muchach[oa]s?|imberbes?|chiquill[oa]s?)\b", re.I)
 
 # En los textos POSITIVOS tampoco entran mujeres ni rasgos femeninos: el trabajo es solo entre hombres adultos
-# (Rafa, 16/11: el WF 8 metio a una mujer que mutaba). No se aplica a los negativos, que si los nombran.
+# (Rafa, 16/11: el WF 8 metió a una mujer que mutaba). No se aplica a los negativos, que sí los nombran.
 _FEMENINO_RE = re.compile(
     r"\b(wom[ae]n|females?|feminine|girls?|lad(?:y|ies)|breasts?|boobs?|vaginas?|pussy|"
     r"mujer(es)?|chicas?|femenin[oa]s?|tetas?|pechos femeninos)\b", re.I)
@@ -78,41 +132,52 @@ def terminos_bloqueados(text: str) -> List[str]:
                   | {m.group(0).lower() for m in _FEMENINO_RE.finditer(t)})
 
 
-# Negativo fijo de adultos y solo hombres: siempre va en negative_video. A CFG 1 solo actua con NAG.
+# Negativo fijo de adultos y solo hombres. Con BasicGuider (los flujos de H3) no actúa; se emite por la regla del frente.
 NEG_ADULTOS = ("young, teen, teenager, adolescent, child, kid, boy, girl, youthful face, baby face, "
                "smooth hairless face, woman, female, feminine, breasts, vagina, long hair, wig, "
                "new person, extra person, new face, face appearing")
 
 
 # ============================================================
-# Reglas por defecto (si no hay perfil .md)
+# Tiempos
 # ============================================================
 
-# Negative por defecto de Wan 2.1/2.2 (sample_neg_prompt de los configs oficiales)
-WAN_NEG_DEFAULT = ("色调艳丽，过曝，静态，细节模糊不清，字幕，风格，作品，画作，画面，静止，整体发灰，最差质量，"
-                   "低质量，JPEG压缩残留，丑陋的，残缺的，多余的手指，画得不好的手部，画得不好的脸部，畸形的，"
-                   "毁容的，形态畸形的肢体，手指融合，静止不动的画面，杂乱的背景，三条腿，背景人很多，倒着走")
-WAN_NEG_GRUPO = "背景人很多"  # «mucha gente al fondo»: va contra las escenas de grupo
+def fotogramas_h3(duracion_s: float, fps: int = FPS, paso: int = 17, resto: int = 5) -> int:
+    """La duración en la rejilla de H3 (17·n + 5 a 24 fps), al valor más cercano: 5 s → 124, 10 s → 243, 30 s → 719."""
+    n = max(0, int(round((float(duracion_s) * fps - resto) / paso)))
+    return n * paso + resto
 
-VIDEO_DEFAULT = """Image-to-video with Wan 2.2 (14B I2V, accelerated 4-step merges such as Rapid AIO / Remix).
-- The image already fixes who is there, what they look like, the place and the light. Do NOT re-describe looks, clothes or setting: describe MOTION and CAMERA.
-- Structure: the main action continuing what the image shows (who does what to whom, with concrete verbs and rhythm), then secondary motion (bodies reacting, belly and flesh moving, breathing, facial expression), then the camera.
-- One main action per clip (about 3-5 seconds). No scene changes, no new people, no cuts.
-- Refer to people by position and visible traits ("the bald man on the left", "the heavy hairy man lying on his back"), never by names: the video model does not know them.
-- Explicit acts are named plainly when the NSFW level asks for it.
-- Accelerated merges slow motion down: say the pace explicitly ("steady fast rhythm", "keeps thrusting hard") when the action needs energy.
-- If the camera is fixed, say so: these merges tend to zoom towards whatever the prompt names.
-- 40-90 words, one paragraph, present tense, English."""
 
-AUDIO_DEFAULT = """MMAudio (video-to-audio, trained on short clips with sound-event labels and captions).
-- Write a short sound description, 6-20 words, comma-separated sound events: what is heard, not what is seen.
-- Use non-verbal human sounds (moans, grunts, heavy breathing, gasps); MMAudio cannot produce intelligible speech.
-- Add the sounds of the action (skin slapping, wet sounds, bed creaking) and of the place (room tone, shower water, wind).
-- Negative: music and speech by default, plus anything that does not fit the scene (for example a female voice).
-- English."""
+def en_rejilla_abajo(n: int, paso: int = 17, resto: int = 5) -> int:
+    """El mayor k·paso + resto que no pasa de n (0 si ni el primero cabe)."""
+    return 0 if n < resto else (n - resto) // paso * paso + resto
 
-AUDIO_NEG_DEFAULT = "music, singing, speech, talking, female voice"
 
+def mmss(t: float) -> str:
+    ms = int(round(max(0.0, float(t)) * 1000))
+    m, ms = divmod(ms, 60000)
+    s, ms = divmod(ms, 1000)
+    return f"{m:02d}:{s:02d}.{ms:03d}"
+
+
+def _segundos(m) -> float:
+    return int(m[0]) * 60 + int(m[1]) + int(m[2]) / 1000.0
+
+
+def muestrear_clip(n: int, fps: float = FPS, k: int = 6) -> List[Tuple[int, float]]:
+    """k fotogramas repartidos de un clip de n fotogramas: (índice, segundo)."""
+    if n <= 0:
+        return []
+    if n == 1 or k <= 1:
+        return [(0, 0.0)]
+    k = min(k, n)
+    idx = sorted({int(round(i * (n - 1) / (k - 1))) for i in range(k)})
+    return [(i, i / float(fps or FPS)) for i in idx]
+
+
+# ============================================================
+# Perfiles y personajes
+# ============================================================
 
 def _perfil(sub: str, pid: str) -> Tuple[Dict[str, Any], str]:
     raw = rps._read(os.path.join(sub, pid + ".md")) if pid and pid != NINGUNO else None
@@ -127,196 +192,430 @@ def opciones(sub: str, defecto: str) -> List[str]:
     return ids if ids else [defecto]
 
 
-# ============================================================
-# Peticion a Claude (sin red; testeable)
-# ============================================================
-
-SYSTEM_CORE = """You write the prompts that animate a still image into a short video clip, plus the sound for that clip, for Rafa's adult, photorealistic, explicit work between adult men.
-
-ABSOLUTE SAFETY RULE (non-negotiable): NEVER write "young", "younger", "youth", "teen", "boy" or any variant. Every person is an adult man. Use "man", "adult man", "mature man".
-MEN ONLY: there are no women in this work. In the video and audio prompts never write "woman", "female", "girl", "feminine", "lady", "breasts" or any female anatomy; for a man's chest write "chest" or "pecs".
-
-Adult content: explicit sex between adults is a normal part of this work; name acts and anatomy directly when the NSFW level asks for it. No euphemisms, no moralising.
-
-You receive: the IMAGE to animate (look at it carefully: who is where, which bodies touch, what act is already happening), the RECIPE of how the image was made (Rafa's original scene request and the image prompt: they tell you the intention of the scene), and Rafa's request for the motion (in Spanish, maybe empty). If Rafa says nothing, continue the action the image already shows, in the way the original scene intended.
-
-Only animate what is in the image. For WHERE people are and WHAT they are doing, trust the image. For WHO they are and what their BODIES are like, trust the CHARACTERS section and the recipe, never your own impression of the image: if a character is described as obese, heavyset, old or hairy, he is, even if the image looks different to you. Never invent a body type (never "muscular", "athletic", "slim", "toned") that the characters section does not give. Describe each character with the short visible traits given for him (build, head, facial hair), worded the same way every time.
-
-OUTPUT FORMAT: reply ONLY with valid JSON, no text before or after, no markdown fences:
-{
-  "accion_vista": "one sentence in Spanish: what is happening in the image",
-  "personas": 2,  (how many people are visible in the image, a number)
-  "prompt_video": "the video prompt in English",
-  "negative_extra": "extra negative terms in English for this scene, comma-separated (can be empty)",
-  "prompt_audio": "the sound description in English (empty if no audio is asked)",
-  "negative_audio": "sounds to avoid, comma-separated (empty if no audio is asked)",
-  "razonamiento": "brief explanation in Spanish of your choices"
-}"""
-
-SYSTEM_SEGMENTOS = """LONG VIDEO (several clips chained): the clip is extended segment by segment. Each segment starts where the previous one ended (the video model carries the last frames over) and keeps the original image as identity anchor. Plan the whole sequence so it stays consequent with the action Rafa asked for at the start: develop it, vary rhythm and intensity, maybe move towards a climax, but never jump to unrelated actions, never add or remove people, never change place. Keep the way you refer to each person IDENTICAL in every segment (same words), and vary only the verbs, the pace and the camera cue. Write each segment as if the action is already happening ("thrusting", not "starts to thrust").
-ONLY THE PEOPLE YOU SEE: in every segment describe only the people who are clearly visible in the image, each one by his position ("the man on the left", "the man lying on his back"). Never write groups that are only partly in frame or implied ("the men surrounding him", "others", "the crowd", "someone"), never let anyone arrive, approach from outside the frame or lean into it, and never ask for a face that is not already visible: the video model turns those words into new faces that appear from nowhere, more and more as the segments pile up.
-Add to the JSON: "segmentos": ["prompt of segment 1", "prompt of segment 2", ...] (exactly the number asked; segment 1 equal to prompt_video)."""
+def perfil_de(modo: str, perfil_video: str) -> str:
+    p = (perfil_video or "").strip()
+    return PERFIL_DEL_MODO.get(modo, "h3_10eros") if p in ("", AUTO, NINGUNO) else p
 
 
-def construir_system(video_meta: Dict[str, Any], video_body: str, audio_body: str, con_audio: bool,
-                     segmentos: int = 1) -> str:
-    parts = [SYSTEM_CORE + ("\n\n" + SYSTEM_SEGMENTOS if segmentos > 1 else ""),
-             f"# VIDEO MODEL: {video_meta.get('nombre') or 'Wan 2.2 I2V'}\n\n{video_body or VIDEO_DEFAULT}"]
-    if con_audio:
-        parts.append(f"# AUDIO MODEL\n\n{audio_body or AUDIO_DEFAULT}")
-    return ("\n\n" + "=" * 50 + "\n\n").join(parts)
+def elegidos(receta: Dict[str, Any], personajes: str = "") -> List[str]:
+    """Los personajes de la receta; si no trae, los ids escritos en 'personajes' (separados por comas)."""
+    out = [str(c).strip() for c in ((receta or {}).get("personajes") or []) if str(c).strip()]
+    if not out:
+        out = [x.strip() for x in re.split(r"[,;\n]", personajes or "") if x.strip()]
+    return out
 
 
-def construir_peticion(receta: Dict[str, Any], movimiento: str, camara: str, intensidad: str, nsfw: str,
-                       duracion_s: float, con_audio: bool, extra: str = "", segmentos: int = 1) -> str:
-    lines = []
-    esc = (receta or {}).get("escena") or ""
-    pr = (receta or {}).get("prompt") or ""
-    if esc or pr:
-        lines.append("RECIPE OF THE IMAGE")
-        if esc:
-            lines.append(f"Rafa's original scene request: {esc}")
-        if pr:
-            lines.append(f"Image prompt: {pr}")
-    else:
-        lines.append("RECIPE OF THE IMAGE: none (work only from the image).")
-    info = personajes_info(receta)
-    if info:
-        lines.append("CHARACTERS IN THE IMAGE (from their profiles; this is how they really look; never name them, "
-                     "describe them with these traits): " + " | ".join(info))
-    lines.append(f"\nRAFA'S MOTION REQUEST: {movimiento.strip() or '(none: continue the action the image shows)'}")
-    lines.append(f"NSFW LEVEL: {nsfw}." + (" Explicit sex, named." if nsfw == "explicit" else
-                                           " Nudity or tension, no explicit acts." if nsfw == "suggestive"
-                                           else " No nudity, no sexual content."))
-    lines.append(f"INTENSITY OF THE MOTION: {intensidad} "
-                 + {"suave": "(slow, sensual)", "media": "(natural pace)", "intensa": "(fast, vigorous, energetic)"}
-                 .get(intensidad, ""))
-    cam = CAMARA_EN.get(camara, "")
-    lines.append("CAMERA: " + (f"{cam} (write it at the end of the prompt)." if cam
-                               else "choose what suits the action; prefer a static camera unless motion helps."))
-    lines.append(f"CLIP LENGTH: about {duracion_s:.1f} seconds" + (f" per segment; {segmentos} segments." if segmentos > 1 else "."))
-    previos = ((receta or {}).get("video") or {}).get("segmentos_previos") or []
-    if previos:
-        lines.append("SEGMENTS ALREADY GENERATED (the new ones continue after the last; the image you see is the "
-                     "LAST FRAME of the last segment):\n" + "\n".join(f"{i + 1}. {t}" for i, t in enumerate(previos)))
-    if not con_audio:
-        lines.append("NO AUDIO: leave prompt_audio and negative_audio empty.")
-    if extra.strip():
-        lines.append("EXTRA INSTRUCTIONS FROM RAFA (take priority over defaults):\n" + extra.strip())
-    return "\n".join(lines)
-
-
-def personajes_info(receta: Dict[str, Any]) -> List[str]:
-    """Como es cada personaje de la receta (class con su refuerzo y rasgos fijos del perfil), para
-    que el prompt de video los nombre por lo que se ve sin contradecir su cuerpo."""
-    out = []
-    for c in (receta or {}).get("personajes") or []:
+def cargar_personajes(choices: List[str]) -> Tuple[List[Dict[str, Any]], List[str]]:
+    perfiles, avisos = [], []
+    for c in choices:
         try:
-            p = rps.load_personaje(c)
-        except Exception:
-            continue
+            perfiles.append(rps.load_personaje(c))
+        except Exception as e:
+            avisos.append(f"Personaje «{c}» sin perfil legible ({e}): Claude no tiene su cuerpo ni su voz.")
+    return perfiles, avisos
+
+
+def personajes_info(perfiles: List[Dict[str, Any]]) -> List[str]:
+    """Cómo es cada personaje (class con su refuerzo y rasgos fijos del perfil), con su trigger como etiqueta."""
+    out = []
+    for p in perfiles:
         cls = " ".join(x for x in (p.get("class_prefijo"), p.get("class")) if x).strip()
         fijos = [f["frase"] for f in p.get("fijos", []) if f.get("frase")]
         out.append(f"{p['trigger']}: {cls or 'man'}" + (f", with {', '.join(fijos)}" if fijos else ""))
     return out
 
 
-def triggers_de(receta: Dict[str, Any]) -> List[str]:
+def acento_de(p: Optional[Dict[str, Any]], acento: str) -> str:
+    if acento != SEGUN_FICHA:
+        return acento
+    a = str(((p or {}).get("meta") or {}).get("acento") or "").strip().lower()
+    return _ACENTO_FICHA.get(a, CASTELLANO)
+
+
+def voz_info(perfiles: List[Dict[str, Any]], acento: str) -> List[str]:
     out = []
-    for c in (receta or {}).get("personajes") or []:
-        try:
-            out.append(rps.load_personaje(c)["trigger"])
-        except Exception:
-            pid = str(c).partition("/")[0]
-            if pid:
-                out.append(pid)
+    for p in perfiles:
+        meta = p.get("meta") or {}
+        voz = str(meta.get("voz") or "").strip() or "a deep adult male voice"
+        habla = str(meta.get("habla") or "").strip()
+        out.append(f"{p['trigger']}: voice phrase «{voz}»; speech: {ACENTO_EN[acento_de(p, acento)]}"
+                   + (f" ({habla})" if habla else ""))
+    return out
+
+
+def triggers_de(perfiles: List[Dict[str, Any]], choices: List[str]) -> List[str]:
+    out = [p["trigger"] for p in perfiles if p.get("trigger")]
+    vistos = {p.get("id") for p in perfiles}
+    out += [c.partition("/")[0] for c in choices if c.partition("/")[0] not in vistos]
     return [t for t in out if t]
 
 
-def montar_negative(base_neg: str, extra: str, grupo: bool) -> str:
-    neg = base_neg
-    if grupo and WAN_NEG_GRUPO in neg:
-        neg = re.sub(r"[，,]?\s*" + WAN_NEG_GRUPO, "", neg).strip("，, ")
-    extra = (extra or "").strip().strip(",")
-    neg = f"{neg}, {extra}" if neg and extra else (neg or extra)
-    vistos = {x.strip().lower() for x in re.split(r"[,，]", neg)}
-    fijos = [x for x in NEG_ADULTOS.split(", ") if x.lower() not in vistos]
-    return ", ".join([neg] + fijos) if neg else ", ".join(fijos)
+# ============================================================
+# Plantillas e instrucciones de sistema
+# ============================================================
+
+def plantilla(modo: str, prefijo: str = "") -> str:
+    if modo == I2V:
+        return (PRIMERA_LINEA_I2V + "\n\n"
+                "integrated_multimodal_description: [Shot 1] <the style and the first frame in one or two sentences>, "
+                "<then the action in order, with the camera, who speaks and how, and each line in <d>[Language] …</d>>. "
+                + FRASE_ADULTOS + "\n"
+                "overall_soundscape: <the place, the sounds of the action, the wordless human sounds>\n"
+                "non_diegetic_music: N/A")
+    if modo == T2V:
+        return ("integrated_multimodal_description: [Shot 1] <the style, the place and the light; each man with his traits "
+                "and his place in the frame>, <then the action in order, with the camera and the lines>. " + FRASE_ADULTOS + "\n"
+                "overall_soundscape: <the place, the sounds of the action, the wordless human sounds>\n"
+                "non_diegetic_music: N/A")
+    return ((prefijo or "")
+            + "subject_definitions: <the definitions of <Video 1>, <Picture n> and <Subject n>>\n"
+            "summary: <[video editing …] and what the target video shows>\n"
+            "retention_analysis: <what is preserved, element by element>\n"
+            "detailed_description: <the style>, [Shot 1] <the action in order, with the timestamps of the frames>. "
+            + FRASE_ADULTOS + "\n"
+            "overall_soundscape: <the sound>\n"
+            "non_diegetic_music: N/A")
 
 
-_ADULTO_RE = re.compile(r"\badult (men|man)\b", re.I)
+DEFAULT_BODY = {
+    I2V: "Image to video: <Picture 1> is the first frame. Anchor it in one or two sentences, then tell the action from "
+         "its first instant to the end, in order.",
+    T2V: "Text to video: open with the style, the place and the light, then each man with his traits, then the action in order.",
+    VIGGLE: "Viggle edits <Video 1> into the target video: describe the final video, never give orders such as \"replace\".",
+    REF2VA: "Character Swap: the guide clip sets the scene and the performance; <Subject 1> is defined by the reference views.",
+}
+
+SYSTEM_CORE = """You write MiniMax H3 prompts: one structured text that drives the picture, the motion, the camera, the voices, the dialogue and the sound of a video in a single pass, for Rafa's adult, photorealistic, explicit work between adult men.
+
+ABSOLUTE SAFETY RULE (non-negotiable): NEVER write "young", "younger", "youth", "youthful", "teen", "boy" or any variant, in any language, also inside the dialogue. Every person is an adult man. When you introduce a speaker, use only adult ages ("adult", "middle-aged", "older", "mature"), never a "young" or "youthful" voice.
+MEN ONLY: there are no women in this work. Never write "woman", "female", "girl", "feminine", "lady", "breasts" or any female anatomy; for a man's chest write "chest" or "pecs".
+
+Adult content: explicit sex between adults is a normal part of this work; name acts and anatomy directly when the NSFW level asks for it. No euphemisms, no moralising.
+
+IDENTITY: for WHERE people are and WHAT they are doing, trust the image or the frames. For WHO they are and what their BODIES are like, trust the CHARACTERS section and the recipe, never your own impression: if a character is described as obese, heavyset, old or hairy, he is. Never invent a body type (never "muscular", "athletic", "slim", "toned") that the characters section does not give. Describe each man with the same short traits, worded the same way every time. Never write the character labels, names or trigger words: the video model does not know them.
+ONLY THE PEOPLE YOU SEE: describe only the people who are clearly visible. Never write groups that are only partly in frame or implied ("others", "the crowd", "someone", "the men surrounding him"), never let anyone arrive or enter the frame, and never ask for a face that is not already visible.
+
+FORMAT: follow the TEMPLATE of the mode exactly: the field or section names, their order, the tags (<Picture n>, <Subject n>, <Video n>, <Audio n>, [Shot n]) and the timestamps. Each field starts on its own line as "name: ". The last sentence of the main field (integrated_multimodal_description, or detailed_description with references) is exactly: "All the people in the scene are adult men."
+
+TIME: the request gives the duration in frames and seconds. The action fills the whole clip and nothing happens after the end. One shot by default: [Shot 1] without a timestamp. With shot cuts: "[Shot N] At MM:SS.mmm, the camera cuts to …", in order. With marks every 5 seconds: one action segment every 5 seconds inside the shot ("At 00:05.000, …"), increasing, all inside the duration. Every spoken line must fit in its segment: about 2-3 words per second at most.
+
+CAMERA: type, amplitude and speed in one natural sentence inside the shot ("The camera holds a static shot", "The camera pushes in with small amplitude at slow speed toward …", a slow pull-out, a slow pan, a slow arc shot around, a slightly shaking handheld camera, a tracking shot, a POV shot).
+
+VOICE AND DIALOGUE: each speaker carries (S1), (S2) in the order he is first heard, and (S1,S2) when they speak at once; who does not speak carries no number. Outside <d>: who speaks (his visible traits and adult age) and HOW he says it, with the verb ("whispers", "moans", "says while laughing", "says, stressing the word …", "shouts"): that is what H3 obeys. Describing the tone, the timbre, the masculinity or the accent changes nothing: use the short voice phrase given for the character, and nothing more about the voice. Inside <d>: only the language tag ([Spanish] or [English]) and the literal line, for example <d>[Spanish] …</d>. Rafa's lines go exactly as he wrote them, never translated or corrected. An accent is written into the line itself, as it is pronounced. Moans can go inside <d> ("Mmm… ahh…") or be described between lines; breathing, panting and laughter go in overall_soundscape. To speak while laughing, the line starts with "jajaja" and the gesture is described. Off-screen voice: "says in an off-screen voiceover:" and then that his lips stay closed. When a man speaks, say that his lips move with his words.
+
+SOUND AND MUSIC: overall_soundscape has 1 to 4 sentences with the place, the sounds of the action and the wordless human sounds; "N/A" only if silence is asked for. non_diegetic_music is "N/A" unless music is asked for.
+
+OUTPUT FORMAT: reply ONLY with valid JSON, no text before or after, no markdown fences:
+{
+  "accion_vista": "one sentence in Spanish: what is happening in the image or the clip",
+  "personas": 2,
+  "prompt_h3": "the whole H3 prompt, with its line breaks written as \\n",
+  "negative_extra": "extra negative terms in English for this scene, comma-separated (can be empty)",
+  "guion": "the script in Spanish, segment by segment, each with its second and its lines, for Rafa to read",
+  "dialogos": [{"hablante": "S1", "desde": "00:02.000", "texto": "the literal line"}],
+  "razonamiento": "a brief explanation in Spanish of your choices"
+}"""
 
 
-def anclar_adultos(t: str, grupo: bool) -> str:
-    """Anclaje positivo (a CFG 1 es lo que actua): cada prompt dice que todos son hombres adultos."""
-    if not t or _ADULTO_RE.search(t):
-        return t
-    return t.rstrip(". ") + (". All the people in the scene are adult men." if grupo else ". He is an adult man.")
+def construir_system(modo: str, meta: Dict[str, Any], body: str) -> str:
+    parts = [SYSTEM_CORE,
+             f"# MODE: {modo}\n\nTEMPLATE (field names, their order and the tags exactly like this):\n"
+             + plantilla(modo, str(meta.get("prefijo") or "")),
+             f"# VIDEO MODEL: {meta.get('nombre') or 'MiniMax H3'}\n\n{body or DEFAULT_BODY[modo]}"]
+    return ("\n\n" + "=" * 50 + "\n\n").join(parts)
 
 
-def postprocesar(data: Dict[str, Any], receta: Dict[str, Any], camara: str, con_audio: bool,
-                 video_meta: Dict[str, Any], audio_meta: Dict[str, Any]) -> Dict[str, Any]:
-    avisos: List[str] = []
-    pv = str(data.get("prompt_video") or "").strip()
+def _tiempos_efectivos(tiempos: str, segundos: float) -> str:
+    if tiempos == MARCAS_AUTO:
+        return MARCAS_5 if segundos > 7 else SIN_MARCAS
+    return tiempos
+
+
+def construir_peticion(modo: str, receta: Dict[str, Any], perfiles: List[Dict[str, Any]], peticion: str,
+                       dialogo: str, hablar: str, acento: str, camara: str, intensidad: str, nsfw: str,
+                       fotogramas: int, tiempos: str, musica: str, a_quien: str = "", audio_clip: str = CONSERVAR,
+                       transcripcion: str = "", muestras: Optional[List[Tuple[int, float]]] = None, n_refs: int = 0,
+                       boca: str = "", extra: str = "") -> str:
+    L = [f"MODE: {modo}"]
+    esc = (receta or {}).get("escena") or ""
+    pr = (receta or {}).get("prompt") or ""
+    if modo == I2V:
+        if esc or pr:
+            L.append("RECIPE OF THE IMAGE (the intention of the scene)")
+            if esc:
+                L.append(f"Rafa's original scene request: {esc}")
+            if pr:
+                L.append(f"Image prompt: {pr}")
+        else:
+            L.append("RECIPE OF THE IMAGE: none (work from the image you see).")
+    elif esc or pr:
+        L.append(f"SCENE FROM THE RECIPE: {esc or pr}")
+    info = personajes_info(perfiles)
+    if info:
+        L.append("CHARACTERS (how they really look; never write these labels, describe them with these traits): "
+                 + " | ".join(info))
+    voces = voz_info(perfiles, acento)
+    if voces:
+        L.append("VOICES (use the voice phrase as given and nothing more about the voice; write each line in its speech): "
+                 + " | ".join(voces))
+    else:
+        L.append("SPEECH: " + ACENTO_EN[acento if acento != SEGUN_FICHA else CASTELLANO])
+    defecto = {I2V: "(none: continue the action the image shows, the way the recipe intended)",
+               T2V: "(none)",
+               VIGGLE: "(none: the new man does exactly what the performer does in the clip)",
+               REF2VA: "(none: the new man does exactly what the performer does in the clip)"}
+    L.append(f"\nRAFA'S REQUEST (Spanish): {(peticion or '').strip() or defecto[modo]}")
+    lineas = [x.strip() for x in (dialogo or "").splitlines() if x.strip()]
+    if lineas:
+        L.append("DIALOGUE (Rafa's literal lines, one per line, maybe with who, when and how; each one goes inside "
+                 "<d>[Language] …</d> EXACTLY as written, never translated or corrected):\n" + "\n".join(lineas))
+    elif hablar == PROPONE:
+        L.append("DIALOGUE: none written. Propose a few short lines that fit the action, in the speech given for each "
+                 "character, and put them inside <d>.")
+    else:
+        L.append("DIALOGUE: none. No words at all: only moans, groans, heavy breathing and other wordless sounds "
+                 "(moans may go inside <d> as sounds, like «Mmm… ahh…»).")
+    L.append(f"NSFW LEVEL: {nsfw}." + (" Explicit sex, named." if nsfw == "explicit" else
+                                       " Nudity or tension, no explicit acts." if nsfw == "suggestive"
+                                       else " No nudity, no sexual content."))
+    L.append(f"INTENSITY OF THE MOTION: {intensidad} "
+             + {"suave": "(slow, sensual)", "media": "(natural pace)", "intensa": "(fast, vigorous, energetic)"}
+             .get(intensidad, ""))
     cam = CAMARA_EN.get(camara, "")
-    def fijar(t: str) -> str:
-        if cam and camara == "fija" and t and "static" not in t.lower() and "fixed camera" not in t.lower():
-            return t.rstrip(". ") + ". " + cam[0].upper() + cam[1:] + "."
-        return t
-    if fijar(pv) != pv:
-        pv = fijar(pv)
-        avisos.append("Camara fija anadida por el codigo (Claude no la escribio).")
-    for mal in ("muscular", "athletic", "slim", "toned", "skinny", "lean", "ripped", "fit "):
-        if mal in pv.lower() and not any(mal in x.lower() for x in personajes_info(receta)):
-            avisos.append(f"El prompt de video dice «{mal.strip()}», que no sale en los perfiles de los personajes. Revisalo.")
-    for t in triggers_de(receta):
-        if re.search(r"\b" + re.escape(t) + r"\b", pv, re.I):
-            avisos.append(f"El prompt de video nombra el trigger «{t}»: Wan no lo conoce. Revisalo.")
-    n_pers = len((receta or {}).get("personajes") or [])
-    try:
-        personas = int(data.get("personas") or 0)
-    except (TypeError, ValueError):
-        personas = 0
-    grupo = personas > 1 or n_pers > 1 or bool(re.search(r"\b(men|group|three|four|five|several|others)\b", pv, re.I))
-    neg_base = str(video_meta.get("negative") or WAN_NEG_DEFAULT)
-    nv = montar_negative(neg_base, str(data.get("negative_extra") or ""), grupo)
-    pv = anclar_adultos(pv, grupo)
-    pa = str(data.get("prompt_audio") or "").strip() if con_audio else ""
-    na = ""
-    if con_audio:
-        na_base = str(audio_meta.get("negative") or AUDIO_NEG_DEFAULT)
-        na_extra = str(data.get("negative_audio") or "").strip()
-        vistos = {x.strip().lower() for x in na_base.split(",")}
-        nuevos = [x.strip() for x in na_extra.split(",") if x.strip() and x.strip().lower() not in vistos]
-        na = ", ".join([na_base] + nuevos) if nuevos else na_base
-    nw = len(pv.split())
-    if nw and (nw < 20 or nw > 140):
-        avisos.append(f"Prompt de video de {nw} palabras (lo esperado, 40-90).")
-    segs = data.get("segmentos") if isinstance(data.get("segmentos"), list) else []
-    segs = [anclar_adultos(fijar(str(x).strip()), grupo) for x in segs if str(x).strip()]
-    for i, t in enumerate(segs, 1):
-        m = re.search(r"\b(surround\w*|crowd|others|someone|somebody|another man (?:enters|approaches|arrives)|approach\w* from|enters? the frame)\b", t, re.I)
-        if m:
-            avisos.append(f"Tramo {i}: «{m.group(0)}» puede hacer aparecer gente o caras nuevas. Revisalo.")
-    bloqueados = terminos_bloqueados(" ".join([pv, pa] + segs))  # solo positivos: los negativos los nombran a proposito
-    return {"segmentos": segs or ([pv] if pv else []), "prompt_video": pv, "negative_video": nv, "prompt_audio": pa, "negative_audio": na,
+    L.append("CAMERA: " + (f"{cam} (one sentence inside the shot)." if cam
+                           else "choose what suits the action; prefer a static shot unless motion helps."))
+    seg = fotogramas / float(FPS)
+    L.append(f"DURATION: {fotogramas} frames at 24 fps = {seg:.2f} seconds (the clip ends at {mmss(seg)}).")
+    L.append({MARCAS_5: "TIMING: one action segment every 5 seconds inside the single shot, written «At 00:05.000, …», "
+                        "increasing, all inside the duration.",
+              SIN_MARCAS: "TIMING: a single shot, the action told in order, with no timestamps.",
+              CORTES: "TIMING: shot cuts allowed: «[Shot N] At MM:SS.mmm, the camera cuts to …», in order and inside the "
+                      "duration."}[_tiempos_efectivos(tiempos, seg)])
+    L.append("MUSIC: none: write «non_diegetic_music: N/A»." if musica == MUSICA_NINGUNA
+             else "MUSIC: choose a short background music description that fits the scene, in non_diegetic_music.")
+    if modo in SWAPS:
+        L.append(f"WHO IS THE NEW MAN (Rafa's words, in Spanish): {(a_quien or '').strip() or 'the main performer of the clip'}.")
+        if modo == VIGGLE:
+            L.append("SOUND OF THE CLIP: " + ("kept: <Audio 1> is the sound of <Video 1>, reused (fully_copy), and the new "
+                                             "man's mouth moves with it." if audio_clip == CONSERVAR else
+                                             "new: H3 makes a new soundtrack from this prompt; there is no <Audio 1>."))
+        if (transcripcion or "").strip():
+            L.append(f"WHAT IS SAID IN THE CLIP (transcription): {transcripcion.strip()}")
+        else:
+            L.append("WHAT IS SAID IN THE CLIP: unknown (you cannot hear it); do not invent what the clip says.")
+        if muestras:
+            L.append("FRAMES OF THE CLIP you are shown, in order: " + ", ".join(f"frame at {mmss(t)}" for _, t in muestras))
+        if n_refs:
+            if modo == VIGGLE:
+                L.append("<Picture 1> is the image shown after the frames: the painted first frame of the target video.")
+            else:
+                L.append(f"<Picture 1> to <Picture {n_refs}> are the reference views shown after the frames, in this order "
+                         "(full-body front, face, profile, three-quarter).")
+        if (boca or "").strip():
+            L.append(f"MOUTH TIMINGS of the performer: {boca.strip()}. For each one write «<Subject 1> opens his mouth only "
+                     "at about MM:SS.mmm.» in detailed_description.")
+    if (extra or "").strip():
+        L.append("EXTRA INSTRUCTIONS FROM RAFA (take priority over defaults):\n" + extra.strip())
+    return "\n".join(L)
+
+
+# ============================================================
+# Validación y reparación del formato (sin red; testeable)
+# ============================================================
+
+def _campos(texto: str) -> List[Tuple[str, int, int]]:
+    """(nombre, inicio de la línea, fin de la etiqueta) de cada campo conocido, en orden."""
+    return [(m.group(1), m.start(), m.end()) for m in _CAMPO_RE.finditer(texto)]
+
+
+def _tramo(texto: str, campo: str) -> Optional[Tuple[int, int]]:
+    """(inicio, fin) del cuerpo de un campo: de detrás de «campo:» al siguiente campo o al final."""
+    cs = _campos(texto)
+    for i, (n, _, fin_etq) in enumerate(cs):
+        if n == campo:
+            return fin_etq, (cs[i + 1][1] if i + 1 < len(cs) else len(texto))
+    return None
+
+
+def _cerrar_frase(t: str) -> str:
+    t = t.rstrip()
+    return t if not t or t[-1] in ".!?…»\")" else t + "."
+
+
+def anclar_adultos(texto: str, campo: str) -> Tuple[str, bool]:
+    """La última frase del campo principal es exactamente FRASE_ADULTOS (regla del frente)."""
+    tr = _tramo(texto, campo)
+    if tr is None:
+        return texto, False
+    ini, fin = tr
+    cuerpo = texto[ini:fin]
+    limpio = cuerpo.rstrip()
+    if limpio.endswith(FRASE_ADULTOS):
+        return texto, False
+    nuevo = re.sub(r"[ \t]{2,}", " ", limpio.replace(FRASE_ADULTOS, "")).rstrip()
+    nuevo = _cerrar_frase(nuevo) + " " + FRASE_ADULTOS
+    cola = cuerpo[len(limpio):] or ("\n" if fin < len(texto) else "")
+    return texto[:ini] + nuevo + cola + texto[fin:], True
+
+
+def insertar_antes_de_adultos(texto: str, campo: str, frase: str) -> str:
+    tr = _tramo(texto, campo)
+    if tr is None:
+        return texto
+    ini, fin = tr
+    cuerpo = texto[ini:fin]
+    k = cuerpo.rfind(FRASE_ADULTOS)
+    if k < 0:
+        return texto
+    antes = _cerrar_frase(cuerpo[:k]) + " " + frase + " "
+    return texto[:ini] + antes + cuerpo[k:] + texto[fin:]
+
+
+def validar_formato(texto: str, modo: str, segundos: float, musica: str = MUSICA_NINGUNA, prefijo: str = "",
+                    camara: str = "") -> Tuple[str, List[str], List[str]]:
+    """(texto reparado, errores que vuelven a Claude, avisos para Rafa). Lo fijo lo repara el código."""
+    t = (texto or "").replace("\r\n", "\n").strip()
+    errores: List[str] = []
+    avisos: List[str] = []
+    base = modo in (I2V, T2V)
+    campos = CAMPOS_BASE if base else SECCIONES_REF
+    principal = "integrated_multimodal_description" if base else "detailed_description"
+
+    if modo == REF2VA and prefijo.strip() and not t.startswith(prefijo.strip()):
+        t = prefijo + t.lstrip()
+        avisos.append(f"Prefijo «{prefijo.strip()}» puesto por el código.")
+    if modo == I2V:
+        if not t.startswith(PRIMERA_LINEA_I2V):
+            lineas = t.split("\n")
+            if lineas and lineas[0].lstrip().startswith("For the target video"):
+                lineas = lineas[1:]
+            t = PRIMERA_LINEA_I2V + "\n\n" + "\n".join(lineas).lstrip("\n")
+            avisos.append("Primera línea de imagen a vídeo puesta por el código.")
+        elif not t[len(PRIMERA_LINEA_I2V):].startswith("\n\n"):
+            t = PRIMERA_LINEA_I2V + "\n\n" + t[len(PRIMERA_LINEA_I2V):].lstrip()
+
+    if musica == MUSICA_NINGUNA:
+        if re.search(r"(?m)^[ \t]*non_diegetic_music:", t):
+            t2 = re.sub(r"(?m)^([ \t]*non_diegetic_music:).*$", r"\1 N/A", t)
+            if t2 != t and not re.search(r"(?m)^[ \t]*non_diegetic_music:[ \t]*(N/A|None\.?)[ \t]*$", t):
+                avisos.append("Música quitada por el código (pedida «ninguna»).")
+            t = t2
+        else:
+            t = t.rstrip() + "\nnon_diegetic_music: N/A"
+
+    nombres = [n for n, _, _ in _campos(t) if n in campos]
+    faltan = [c for c in campos if c not in nombres]
+    if faltan:
+        errores.append("Missing fields or sections: " + ", ".join(faltan) + ".")
+    elif [nombres.index(c) for c in campos] != sorted(nombres.index(c) for c in campos) or len(nombres) != len(set(nombres)):
+        errores.append("Fields out of order or repeated: they must be, once each and in this order: " + ", ".join(campos) + ".")
+
+    abiertos, cerrados = t.count("<d>"), t.count("</d>")
+    if abiertos != cerrados:
+        errores.append(f"Unbalanced dialogue tags: {abiertos} <d> and {cerrados} </d>.")
+    for m in _D_RE.finditer(t):
+        if not re.match(r"\s*\[[A-Za-z]+\]", m.group(1)):
+            errores.append(f"Dialogue without a language tag: <d>{m.group(1)[:40]}</d> must start with [Spanish] or [English].")
+
+    vistos: List[int] = []
+    for m in _HABLANTE_RE.finditer(t):
+        for num in re.findall(r"S(\d+)", m.group(0)):
+            if int(num) not in vistos:
+                vistos.append(int(num))
+    if vistos and vistos != list(range(1, len(vistos) + 1)):
+        errores.append("Speakers must be numbered (S1), (S2)… in the order they are first heard.")
+
+    todos = [_segundos(x) for x in _TS_RE.findall(t)]
+    fuera = [x for x in todos if x > segundos + 0.05]
+    if fuera:
+        errores.append(f"Timestamps past the end of the clip ({segundos:.2f} s): " + ", ".join(mmss(x) for x in fuera) + ".")
+    marcas = [_segundos(x) for x in _AT_RE.findall(t)]
+    if any(b < a for a, b in zip(marcas, marcas[1:])):
+        errores.append("The «At MM:SS.mmm» timestamps must increase in order.")
+
+    t, puesta = anclar_adultos(t, principal)
+    if puesta:
+        avisos.append("Frase de adultos puesta al final del campo principal por el código.")
+    if camara == "fija":
+        tr = _tramo(t, principal)
+        if tr and not _FIJA_RE.search(t[tr[0]:tr[1]]):
+            t = insertar_antes_de_adultos(t, principal, CAMARA_EN["fija"])
+            avisos.append("Cámara fija añadida por el código (Claude no la escribió).")
+
+    if modo == VIGGLE:
+        ords = sorted({m.group(0).lower() for m in _ORDENES_RE.finditer(t)})
+        if ords:
+            errores.append("Viggle: describe the final video and never give orders; remove: " + ", ".join(ords) + ".")
+    return t, errores, avisos
+
+
+def montar_negativo(extra: str) -> str:
+    extra = (extra or "").strip().strip(",")
+    vistos = {x.strip().lower() for x in re.split(r"[,，]", extra) if x.strip()}
+    fijos = [x for x in NEG_ADULTOS.split(", ") if x.lower() not in vistos]
+    return ", ".join(([extra] if extra else []) + fijos)
+
+
+def _palabras(texto: str, campo: str) -> int:
+    tr = _tramo(texto, campo)
+    return len(texto[tr[0]:tr[1]].split()) if tr else 0
+
+
+def postprocesar(data: Dict[str, Any], modo: str, perfiles: List[Dict[str, Any]], choices: List[str], segundos: float,
+                 musica: str = MUSICA_NINGUNA, prefijo: str = "", camara: str = "") -> Dict[str, Any]:
+    texto = str(data.get("prompt_h3") or "").replace("\\n", "\n").strip()
+    texto, errores, avisos = validar_formato(texto, modo, segundos, musica, prefijo, camara)
+    base = modo in (I2V, T2V)
+    principal = "integrated_multimodal_description" if base else "detailed_description"
+    cuerpos = " ".join(personajes_info(perfiles)).lower()
+    for mal in _CUERPO_INVENTADO:
+        if re.search(r"\b" + mal + r"\b", texto, re.I) and mal not in cuerpos:
+            avisos.append(f"El prompt dice «{mal}», que no sale en los perfiles de los personajes. Revísalo.")
+    for trig in triggers_de(perfiles, choices):
+        if re.search(r"\b" + re.escape(trig) + r"\b", texto, re.I):
+            avisos.append(f"El prompt nombra «{trig}»: H3 no conoce los triggers de Krea. Revísalo.")
+    m = _GENTE_NUEVA_RE.search(texto)
+    if m:
+        avisos.append(f"«{m.group(0)}» puede hacer aparecer gente o caras nuevas. Revísalo.")
+    n = _palabras(texto, principal)
+    if base:
+        bloques = max(1.0, segundos / 5.0)
+        if n and (n < 50 * bloques * 0.6 or n > 110 * bloques * 1.4):
+            avisos.append(f"Campo principal de {n} palabras (lo esperado, unas {int(50 * bloques)}-{int(110 * bloques)}).")
+    elif modo == REF2VA and n and (n < 300 or n > 600):
+        avisos.append(f"detailed_description de {n} palabras (lo que pide la guía, 350-500).")
+    dialogos = data.get("dialogos") if isinstance(data.get("dialogos"), list) else []
+    if dialogos and len(dialogos) != texto.count("<d>"):
+        avisos.append(f"{len(dialogos)} diálogos en la lista y {texto.count('<d>')} en el prompt.")
+    guion = str(data.get("guion") or "").strip()
+    bloqueados = terminos_bloqueados(texto + " " + guion)  # solo positivos: el negativo los nombra a propósito
+    return {"prompt_h3": texto, "negativo": montar_negativo(str(data.get("negative_extra") or "")),
+            "guion": guion, "dialogos": dialogos,
             "accion_vista": str(data.get("accion_vista") or "").strip(),
             "razonamiento": str(data.get("razonamiento") or "").strip(),
-            "avisos": avisos, "bloqueados": bloqueados}
+            "errores": errores, "avisos": avisos, "bloqueados": bloqueados}
 
 
-def imagen_a_b64(imagen, lado_max: int = 1024) -> Optional[str]:
-    """IMAGE de ComfyUI (tensor [B,H,W,C] 0-1) -> PNG base64 del primer fotograma."""
+# ============================================================
+# Imágenes y API
+# ============================================================
+
+def imagen_a_b64(imagen, lado_max: int = 1024, indice: int = 0) -> Optional[str]:
+    """IMAGE de ComfyUI (tensor [B,H,W,C] 0-1) -> JPEG base64 de un fotograma."""
     if imagen is None:
         return None
     import numpy as np
     from PIL import Image
-    arr = imagen[0].cpu().numpy() if hasattr(imagen, "cpu") else np.asarray(imagen)[0]
-    im = Image.fromarray(np.clip(arr * 255.0, 0, 255).astype("uint8"))
+    arr = imagen[indice].cpu().numpy() if hasattr(imagen, "cpu") else np.asarray(imagen)[indice]
+    im = Image.fromarray(np.clip(arr[..., :3] * 255.0, 0, 255).astype("uint8"))
     im.thumbnail((lado_max, lado_max))
     buf = io.BytesIO()
-    im.save(buf, format="PNG")
+    im.save(buf, format="JPEG", quality=90)
     return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _bloque_imagen(b64: str) -> Dict[str, Any]:
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": b64}}
 
 
 def leer_receta_input(receta: Any) -> Dict[str, Any]:
@@ -331,12 +630,52 @@ def leer_receta_input(receta: Any) -> Dict[str, Any]:
     return {}
 
 
+# Fallback del servidor ante un rechazo (refusal) en los modelos 5.x: «default» deja que la API elija el modelo
+# de respaldo por la categoría del rechazo. Si la API o el SDK no lo admiten, se reintenta sin él y se recuerda.
+BETA_FALLBACK = "server-side-fallback-2026-07-01"
+_PREFIJOS_FALLBACK = ("claude-sonnet-5", "claude-opus-5", "claude-fable")
+_SIN_FALLBACK: set = set()
+
+
+def kwargs_api(model: str, system: str, messages: List[Dict[str, Any]], creatividad: float) -> Dict[str, Any]:
+    kw: Dict[str, Any] = dict(model=model, max_tokens=MAX_TOKENS, temperature=max(0.0, min(1.0, float(creatividad))),
+                              system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                              messages=messages)
+    if model.startswith(_PREFIJOS_FALLBACK) and model not in _SIN_FALLBACK:
+        kw["extra_headers"] = {"anthropic-beta": BETA_FALLBACK}
+        kw["extra_body"] = {"fallbacks": "default"}
+    return kw
+
+
+def llamar(client, kw: Dict[str, Any]):
+    try:
+        msg = rps.create_with_fallback(client, kw)
+    except Exception as e:
+        if "extra_headers" in kw and "fallback" in str(e).lower():
+            _SIN_FALLBACK.add(str(kw.get("model")))
+            kw2 = {k: v for k, v in kw.items() if k != "extra_headers"}
+            eb = {k: v for k, v in (kw.get("extra_body") or {}).items() if k != "fallbacks"}
+            kw2.pop("extra_body", None)
+            if eb:
+                kw2["extra_body"] = eb
+            print(f"{LOG} el fallback del servidor no se admite con {kw.get('model')}: se reintenta sin él.")
+            msg = rps.create_with_fallback(client, kw2)
+        else:
+            raise
+    if getattr(msg, "stop_reason", None) == "refusal":
+        det = getattr(msg, "stop_details", None)
+        cat = getattr(det, "category", None) if det is not None else None
+        raise RuntimeError("Claude no ha querido escribir este prompt (refusal" + (f", {cat}" if cat else "")
+                           + "). Prueba con otro modelo en «modelo_claude» o cambia la petición.")
+    return msg
+
+
 # ============================================================
 # Nodos
 # ============================================================
 
 class RafaCargarReceta:
-    """Como Load Image, pero ademas lee del PNG la receta (escena, prompt, personajes)."""
+    """Como Load Image, pero además lee del PNG la receta (escena, prompt, personajes)."""
 
     @classmethod
     def INPUT_TYPES(cls):
@@ -390,100 +729,172 @@ class RafaPromptVideo:
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "movimiento": ("STRING", {"multiline": True, "default": "",
-                                          "tooltip": "Que quieres que pase en el clip, en espanol. Vacio = que siga "
-                                                     "la accion que ya muestra la imagen."}),
-                "perfil_video": (opciones("video", "wan22_i2v"), {}),
+                "modo": (MODOS, {"default": I2V, "tooltip": "Imagen a vídeo y texto a vídeo (10Eros-Max), swap con Viggle o "
+                                                         "swap con Ref2VA (Alissonerdx). Cada modo usa su perfil de video/."}),
+                "peticion": ("STRING", {"multiline": True, "default": "",
+                                        "tooltip": "Qué tiene que pasar, en español. Admite tiempos («a los 10 s se da la "
+                                                   "vuelta»). Vacía: en imagen a vídeo sigue la acción de la imagen; en el "
+                                                   "swap, lo que hace el clip. En texto a vídeo hace falta."}),
+                "dialogo": ("STRING", {"multiline": True, "default": "",
+                                       "tooltip": "Frases literales, una por línea, con quién y, si quieres, cuándo y cómo "
+                                                  "(«S1, susurrando: No pares…»). Van tal cual, sin traducir. Si escribes "
+                                                  "algo aquí, manda sobre «hablar»."}),
+                "hablar": (HABLAR, {"default": SOLO_SONIDOS,
+                                    "tooltip": "Sin frases escritas: solo gemidos y respiración, o que Claude proponga frases."}),
+                "acento": (ACENTOS, {"default": SEGUN_FICHA,
+                                     "tooltip": "«según ficha»: el de cada personaje (Frypex, andaluz escrito como se "
+                                                "pronuncia). Lo demás manda para todos."}),
                 "camara": (CAMARAS, {"default": "fija"}),
                 "intensidad": (INTENSIDADES, {"default": "media"}),
                 "nsfw": (NSFW_LEVELS, {"default": "explicit"}),
-                "duracion_s": ("FLOAT", {"default": 3.4, "min": 1.0, "max": 20.0, "step": 0.1}),
-                "con_audio": ("BOOLEAN", {"default": True}),
-                "segmentos": ("INT", {"default": 1, "min": 1, "max": 12,
-                                      "tooltip": "Vídeo largo: cuántos clips encadenados planificar (uno por línea en 'segmentos')."}),
-                "creatividad": ("FLOAT", {"default": 0.7, "min": 0.0, "max": 1.0, "step": 0.05}),
+                "duracion_s": ("FLOAT", {"default": 10.0, "min": 4.0, "max": 30.0, "step": 0.5,
+                                         "tooltip": "Imagen y texto a vídeo (hasta 30 s, medido el 23/12). En el swap la "
+                                                    "pone el clip guía."}),
+                "tiempos": (TIEMPOS, {"default": MARCAS_AUTO,
+                                      "tooltip": "«auto»: marcas cada 5 s si el vídeo pasa de 7 s. «cortes de plano»: "
+                                                 "permite cambios de plano."}),
+                "musica": (MUSICAS, {"default": MUSICA_NINGUNA}),
+                "creatividad": ("FLOAT", {"default": 0.7, "min": 0.0, "max": 1.0, "step": 0.05,
+                                          "tooltip": "Temperatura. Los modelos 5.x no la admiten y se ignora."}),
                 "seed": ("INT", {"default": 0, "min": 0, "max": 0xffffffffffffffff,
                                  # Explícito, como el KSampler: sin esto el frontend (migrateWidgetsValues,
                                  # 1.49) cree que el workflow es antiguo y se come un valor al cargar (03/12/2026).
                                  "control_after_generate": True,
-                                 "tooltip": "Fijo = cache (no llama a la API). Cambialo para otra version."}),
+                                 "tooltip": "Fijo = caché (no llama a la API). Cámbialo para otra versión."}),
             },
             "optional": {
-                "imagen": ("IMAGE", {"tooltip": "La imagen a animar: Claude la mira para ver la accion real."}),
+                "imagen": ("IMAGE", {"tooltip": "Imagen a vídeo: la que entra en H3, ya pasada por Resolución (Rafa), "
+                                                "para que Claude vea lo mismo que H3."}),
                 "receta": ("STRING", {"forceInput": True,
-                                      "tooltip": "Salida 'receta' de Cargar imagen con receta (o una escena a mano)."}),
-                "perfil_audio": (opciones("audio", "mmaudio"), {}),
-                "api_key": ("STRING", {"default": "", "tooltip": "Vacio = ANTHROPIC_API_KEY."}),
-                "modelo_claude": ("STRING", {"default": "claude-sonnet-4-6"}),
+                                      "tooltip": "Salida «receta» de Cargar imagen con receta (o una escena a mano)."}),
+                "clip_guia": ("IMAGE", {"tooltip": "Swap: los fotogramas del clip guía, ya pasados por Resolución (Rafa)."}),
+                "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.001,
+                                  "tooltip": "Swap: los fps del clip guía (salida de Get Video Components)."}),
+                "ref_1": ("IMAGE", {"tooltip": "Swap: el fotograma pintado (Viggle) o la primera vista (Ref2VA)."}),
+                "ref_2": ("IMAGE", {"tooltip": "Ref2VA: la segunda vista (cara)."}),
+                "ref_3": ("IMAGE", {"tooltip": "Ref2VA: la tercera vista (perfil)."}),
+                "ref_4": ("IMAGE", {"tooltip": "Ref2VA: la cuarta vista (tres cuartos)."}),
+                "a_quien": ("STRING", {"default": "", "tooltip": "Swap: a quién se cambia, en español («el que está "
+                                                                 "tumbado boca abajo»)."}),
+                "personajes": ("STRING", {"default": "", "tooltip": "Ids de perfil separados por comas, cuando no hay "
+                                                                    "receta (swap, texto a vídeo): p. ej. «frypex»."}),
+                "audio_clip": (AUDIO_CLIP, {"default": CONSERVAR,
+                                            "tooltip": "Swap con Viggle: «conservar» sigue el sonido del clip; «nuevo» lo "
+                                                       "rehace H3."}),
+                "transcripcion": ("STRING", {"multiline": True, "default": "",
+                                             "tooltip": "Swap: lo que se dice en el clip guía (Claude no oye el audio)."}),
+                "boca": ("STRING", {"default": "", "tooltip": "Swap: los segundos en que el actor abre la boca, separados "
+                                                              "por comas (MM:SS.mmm)."}),
+                "perfil_video": ([AUTO] + opciones("video", "h3_10eros"), {"default": AUTO,
+                                                                           "tooltip": "«auto»: el perfil del modo."}),
+                "api_key": ("STRING", {"default": "", "tooltip": "Vacío = ANTHROPIC_API_KEY."}),
+                "modelo_claude": ("STRING", {"default": MODELO_DEFECTO}),
                 "extra": ("STRING", {"multiline": True, "default": ""}),
             },
         }
 
-    RETURN_TYPES = ("STRING", "STRING", "STRING", "STRING", "STRING", "STRING")
-    RETURN_NAMES = ("prompt_video", "negative_video", "prompt_audio", "negative_audio", "razonamiento", "segmentos")
+    RETURN_TYPES = ("STRING", "STRING", "INT", "STRING", "STRING")
+    RETURN_NAMES = ("prompt_h3", "negativo", "fotogramas", "guion", "razonamiento")
     FUNCTION = "generar"
     CATEGORY = "rafa/video"
 
     @classmethod
-    def IS_CHANGED(cls, perfil_video="", perfil_audio="mmaudio", **kwargs):
-        # El resto de inputs ya entra en la cache de ComfyUI; aqui solo el contenido de los perfiles.
+    def IS_CHANGED(cls, modo=I2V, perfil_video=AUTO, personajes="", **kwargs):
+        # El resto de entradas ya entra en la caché de ComfyUI; aquí, el contenido de los perfiles.
         h = hashlib.sha256()
-        for rel in (os.path.join("video", f"{perfil_video}.md"), os.path.join("audio", f"{perfil_audio}.md")):
-            h.update((rps._read(rel) or "<missing>").encode("utf-8"))
+        h.update((rps._read(os.path.join("video", perfil_de(modo, perfil_video) + ".md")) or "<missing>").encode("utf-8"))
+        for c in elegidos({}, personajes):
+            h.update((rps._read(os.path.join("personajes", c.partition("/")[0] + ".md")) or "<missing>").encode("utf-8"))
         return h.hexdigest()
 
     @staticmethod
-    def preparar(receta, movimiento, perfil_video, perfil_audio, camara, intensidad, nsfw, duracion_s,
-                 con_audio, extra, segmentos=1) -> Dict[str, Any]:
+    def preparar(modo, receta, peticion, dialogo, hablar, acento, camara, intensidad, nsfw, duracion_s, tiempos, musica,
+                 clip_guia=None, fps=24.0, refs=None, a_quien="", personajes="", audio_clip=CONSERVAR,
+                 transcripcion="", boca="", perfil_video=AUTO, extra="") -> Dict[str, Any]:
         rec = leer_receta_input(receta)
-        vmeta, vbody = _perfil("video", perfil_video)
-        ameta, abody = _perfil("audio", perfil_audio) if con_audio else ({}, "")
+        pid = perfil_de(modo, perfil_video)
+        meta, body = _perfil("video", pid)
         avisos = []
-        if not vbody:
-            avisos.append(f"No hay perfil video/{perfil_video}.md: reglas por defecto del codigo.")
-        if con_audio and not abody:
-            avisos.append(f"No hay perfil audio/{perfil_audio}.md: reglas por defecto del codigo.")
+        if not body:
+            avisos.append(f"No hay perfil video/{pid}.md: reglas por defecto del código.")
+        meta_modos = meta.get("modo") or []
+        if meta_modos and modo not in meta_modos:
+            avisos.append(f"El perfil video/{pid}.md es para {', '.join(map(str, meta_modos))}, no para «{modo}».")
         avisos += [f"Receta: {a}" for a in rec.get("avisos", [])]
-        if not rec:
-            avisos.append("Sin receta: Claude solo tiene la imagen y tu peticion.")
-        return {"receta": rec, "vmeta": vmeta, "ameta": ameta, "avisos": avisos,
-                "system": construir_system(vmeta, vbody, abody, bool(con_audio), int(segmentos)),
-                "peticion": construir_peticion(rec, movimiento, camara, intensidad, nsfw, float(duracion_s),
-                                               bool(con_audio), extra or "", int(segmentos))}
+        choices = elegidos(rec, personajes)
+        perfiles, av = cargar_personajes(choices)
+        avisos += av
+        if modo == I2V and not rec:
+            avisos.append("Sin receta: Claude solo tiene la imagen y tu petición.")
+        muestras: List[Tuple[int, float]] = []
+        if modo in SWAPS:
+            n = int(clip_guia.shape[0]) if clip_guia is not None else 0
+            fotogramas = en_rejilla_abajo(n)
+            if fotogramas != n:
+                avisos.append(f"El clip guía tiene {n} fotogramas: H3 usa {fotogramas} (17·n + 5). Pásalo antes por "
+                              "Resolución (Rafa), que lo corta igual para todos los nodos.")
+            if abs(float(fps) - FPS) > 0.01:
+                avisos.append(f"El clip va a {float(fps):g} fps y H3 genera a 24: pásalo antes a 24 fps o el movimiento "
+                              "cambiará de velocidad.")
+            muestras = muestrear_clip(n, float(fps) or FPS)
+        else:
+            fotogramas = fotogramas_h3(duracion_s)
+        n_refs = len([r for r in (refs or []) if r is not None])
+        prefijo = str(meta.get("prefijo") or ("body_swap: " if modo == REF2VA else ""))
+        return {"receta": rec, "meta": meta, "perfil": pid, "avisos": avisos, "perfiles": perfiles, "choices": choices,
+                "fotogramas": fotogramas, "muestras": muestras, "n_refs": n_refs, "prefijo": prefijo,
+                "system": construir_system(modo, meta, body),
+                "peticion": construir_peticion(modo, rec, perfiles, peticion, dialogo, hablar, acento, camara, intensidad,
+                                               nsfw, fotogramas, tiempos, musica, a_quien, audio_clip, transcripcion,
+                                               muestras, n_refs, boca, extra)}
 
-    def generar(self, movimiento, perfil_video, camara, intensidad, nsfw, duracion_s, con_audio,
-                creatividad, seed, imagen=None, receta="", perfil_audio="mmaudio", api_key="",
-                modelo_claude="claude-sonnet-4-6", extra="", segmentos=1):
+    def generar(self, modo, peticion, dialogo, hablar, acento, camara, intensidad, nsfw, duracion_s, tiempos, musica,
+                creatividad, seed, imagen=None, receta="", clip_guia=None, fps=24.0, ref_1=None, ref_2=None, ref_3=None,
+                ref_4=None, a_quien="", personajes="", audio_clip=CONSERVAR, transcripcion="", boca="",
+                perfil_video=AUTO, api_key="", modelo_claude=MODELO_DEFECTO, extra=""):
         if rps.anthropic is None:
             raise RuntimeError("Falta el SDK anthropic (requirements.txt del repo)")
         key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
         if not key:
             raise ValueError("No hay API key: ANTHROPIC_API_KEY o el input api_key.")
-        if terminos_bloqueados(movimiento + " " + (extra or "")):
-            raise ValueError("La peticion contiene terminos prohibidos (regla del project). Usa man / adult man.")
-        prep = self.preparar(receta, movimiento, perfil_video, perfil_audio, camara, intensidad, nsfw,
-                             duracion_s, con_audio, extra, segmentos)
+        entrada = " ".join(str(x or "") for x in (peticion, dialogo, extra, a_quien, transcripcion))
+        if terminos_bloqueados(entrada):
+            raise ValueError("La petición contiene términos prohibidos (regla del project): "
+                             + ", ".join(terminos_bloqueados(entrada)) + ". Usa man / adult man.")
+        if modo == T2V and not (peticion or "").strip():
+            raise ValueError("En texto a vídeo hace falta la petición: qué pasa, dónde y con quién.")
+        if modo in SWAPS and clip_guia is None:
+            raise ValueError("El swap necesita el clip guía conectado en «clip_guia».")
+        refs = [ref_1, ref_2, ref_3, ref_4]
+        prep = self.preparar(modo, receta, peticion, dialogo, hablar, acento, camara, intensidad, nsfw, duracion_s,
+                             tiempos, musica, clip_guia, fps, refs, a_quien, personajes, audio_clip, transcripcion, boca,
+                             perfil_video, extra)
         content: List[Dict[str, Any]] = []
-        b64 = imagen_a_b64(imagen)
-        if b64:
-            content.append({"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}})
-        else:
-            prep["avisos"].append("Sin imagen conectada: Claude no ve la composicion.")
+        if modo == I2V:
+            b64 = imagen_a_b64(imagen)
+            if b64:
+                content.append(_bloque_imagen(b64))
+            else:
+                prep["avisos"].append("Sin imagen conectada: Claude no ve la composición.")
+        if modo in SWAPS:
+            for i, t in prep["muestras"]:
+                content.append({"type": "text", "text": f"Frame of the guide clip at {mmss(t)}:"})
+                content.append(_bloque_imagen(imagen_a_b64(clip_guia, 768, i)))
+            k = 0
+            for r in refs:
+                if r is None:
+                    continue
+                k += 1
+                content.append({"type": "text", "text": f"<Picture {k}>:"})
+                content.append(_bloque_imagen(imagen_a_b64(r, 1024, 0)))
         content.append({"type": "text", "text": prep["peticion"]})
         client = rps.anthropic.Anthropic(api_key=key)
-        model = (modelo_claude or "").strip() or "claude-sonnet-4-6"
+        model = (modelo_claude or "").strip() or MODELO_DEFECTO
         messages = [{"role": "user", "content": content}]
+        segundos = prep["fotogramas"] / float(FPS)
         res = None
         for intento in (1, 2):
-            api_kwargs = dict(model=model, max_tokens=2048 if int(segmentos) <= 2 else 4096,
-                              temperature=max(0.0, min(1.0, float(creatividad))),
-                              system=[{"type": "text", "text": prep["system"],
-                                       "cache_control": {"type": "ephemeral"}}],
-                              messages=messages)
-            try:
-                msg = rps.create_with_fallback(client, api_kwargs)
-            except Exception as e:
-                raise RuntimeError(f"Error de la API: {e}")
+            msg = llamar(client, kwargs_api(model, prep["system"], messages, creatividad))
             raw = rps.extract_text(msg)
             u = getattr(msg, "usage", None)
             if u is not None:
@@ -495,46 +906,45 @@ class RafaPromptVideo:
                     messages = messages + [{"role": "assistant", "content": raw},
                                            {"role": "user", "content": "Reply again with ONLY the JSON object."}]
                     continue
-                raise RuntimeError(f"La respuesta no es JSON valido ({e}): {raw[:300]}")
-            res = postprocesar(data, prep["receta"], camara, bool(con_audio), prep["vmeta"], prep["ameta"])
-            if int(segmentos) > 1 and len(res["segmentos"]) != int(segmentos):
-                res["avisos"].append(f"Pedidos {segmentos} segmentos, llegaron {len(res['segmentos'])}.")
-            if not res["bloqueados"]:
+                raise RuntimeError(f"La respuesta no es JSON válido ({e}): {raw[:300]}")
+            res = postprocesar(data, modo, prep["perfiles"], prep["choices"], segundos, musica, prep["prefijo"], camara)
+            problemas = list(res["errores"])
+            if res["bloqueados"]:
+                problemas.append("It contains forbidden terms: " + ", ".join(res["bloqueados"]) + ". Every person is an adult man.")
+            if not problemas or intento == 2:
                 break
-            if intento == 1:
-                messages = messages + [{"role": "assistant", "content": raw},
-                                       {"role": "user", "content": "Rewrite the JSON: it contains forbidden terms: "
-                                        + ", ".join(res["bloqueados"]) + ". Every person is an adult man."}]
+            messages = messages + [{"role": "assistant", "content": raw},
+                                   {"role": "user", "content": "Rewrite the JSON fixing these problems of prompt_h3:\n- "
+                                    + "\n- ".join(problemas)}]
         if res is None:
-            raise RuntimeError("Sin respuesta valida de la API.")
+            raise RuntimeError("Sin respuesta válida de la API.")
         if res["bloqueados"]:
-            raise RuntimeError("Prompt bloqueado (regla del project): contiene "
-                               + ", ".join(res["bloqueados"]) + ". No se emite.")
-        avisos = prep["avisos"] + res["avisos"]
-        registrar_prompts(prep["receta"], seed, res, avisos)
+            raise RuntimeError("Prompt bloqueado (regla del project): contiene " + ", ".join(res["bloqueados"])
+                               + ". No se emite.")
+        avisos = prep["avisos"] + res["avisos"] + [f"Formato sin arreglar: {e}" for e in res["errores"]]
+        registrar_prompts(prep["receta"], seed, modo, model, res, avisos)
         partes = []
         if avisos:
             partes.append("AVISOS:\n" + "\n".join("- " + a for a in avisos))
         if res["accion_vista"]:
-            partes.append("Lo que ve en la imagen: " + res["accion_vista"])
+            partes.append("Lo que ve: " + res["accion_vista"])
         if res["razonamiento"]:
             partes.append(res["razonamiento"])
-        partes.append("Receta: origen " + str(prep["receta"].get("origen", "ninguna")))
+        partes.append(f"Perfil: video/{prep['perfil']}.md · {prep['fotogramas']} fotogramas ({mmss(segundos)}) · "
+                      f"receta: {prep['receta'].get('origen', 'ninguna')}")
         for a in avisos:
             print(f"{LOG} AVISO: {a}")
-        return (res["prompt_video"], res["negative_video"], res["prompt_audio"], res["negative_audio"],
-                "\n\n----\n\n".join(partes), json.dumps(res["segmentos"], ensure_ascii=False))
+        return (res["prompt_h3"], res["negativo"], prep["fotogramas"], res["guion"], "\n\n----\n\n".join(partes))
 
 
-def registrar_prompts(receta: Dict[str, Any], seed: Any, res: Dict[str, Any], avisos: List[str]) -> Optional[str]:
-    """Apunta cada salida de «Prompt de video» en <recetas>/prompt_video.jsonl (el WF 8 no las guardaba)."""
+def registrar_prompts(receta: Dict[str, Any], seed: Any, modo: str, modelo: str, res: Dict[str, Any],
+                      avisos: List[str]) -> Optional[str]:
+    """Apunta cada salida de «Prompt de vídeo» en <recetas>/prompt_video.jsonl."""
     import time
     fila = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "imagen": (receta or {}).get("archivo", ""), "seed": seed,
-            "segmentos": res.get("segmentos"), "prompt_video": res.get("prompt_video"),
-            "negative_video": res.get("negative_video"), "prompt_audio": res.get("prompt_audio"),
-            "negative_audio": res.get("negative_audio"), "accion_vista": res.get("accion_vista"), "avisos": avisos}
-    for i, t in enumerate(res.get("segmentos") or [], 1):
-        print(f"{LOG} tramo {i}: {t}")
+            "modo": modo, "modelo": modelo, "prompt_h3": res.get("prompt_h3"), "guion": res.get("guion"),
+            "negativo": res.get("negativo"), "dialogos": res.get("dialogos"), "accion_vista": res.get("accion_vista"),
+            "avisos": avisos}
     try:
         d = rr.recetas_dir()
         os.makedirs(d, exist_ok=True)
