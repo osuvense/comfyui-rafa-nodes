@@ -99,6 +99,13 @@ AUDIO_CLIP = [CONSERVAR, NUEVO]
 FRASE_ADULTOS = "All the people in the scene are adult men."
 PRIMERA_LINEA_I2V = ("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) "
                      "is fully referenced.")
+# Primer y último fotograma (FL2VA) y solo el último (L2VA): guía oficial base § 2.1. N es el plano final y S.SS la
+# duración efectiva con dos decimales.
+I2VA, FL2VA, L2VA = "I2VA", "FL2VA", "L2VA"
+_FL2VA_FMT = ("How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second "
+              "mark of the target video; Picture 2 (from Shot {n}) aligns with the {s:.2f}-second mark of the target video.")
+_L2VA_FMT = ("How the reference pictures align with the target video — <Picture 1> (from [Shot {n}]) aligns with the "
+             "{s:.2f}-second mark of the target video.")
 CAMPOS_BASE = ["integrated_multimodal_description", "overall_soundscape", "non_diegetic_music"]
 SECCIONES_REF = ["subject_definitions", "summary", "retention_analysis", "detailed_description",
                  "overall_soundscape", "non_diegetic_music"]
@@ -108,6 +115,8 @@ _TS_RE = re.compile(r"\b(\d{2}):(\d{2})\.(\d{3})\b")
 _AT_RE = re.compile(r"\bAt (\d{2}):(\d{2})\.(\d{3})\b")
 _HABLANTE_RE = re.compile(r"\(S\d+(?:\s*,\s*S\d+)*\)")
 _D_RE = re.compile(r"<d>(.*?)</d>", re.S)
+_PLANO_RE = re.compile(r"\[Shot (\d+)\]")
+_PRIMERAS = ("For the target video", "How the reference pictures align")
 _ORDENES_RE = re.compile(r"\b(replac\w*|swap\w*|change[sd]? into|instead of|turn(?:s|ed)? into)\b", re.I)
 _GENTE_NUEVA_RE = re.compile(r"\b(surround\w*|crowd|others|someone|somebody|another man (?:enters|approaches|arrives)|"
                              r"approach\w* from|enters? the frame)\b", re.I)
@@ -254,9 +263,24 @@ def triggers_de(perfiles: List[Dict[str, Any]], choices: List[str]) -> List[str]
 # Plantillas e instrucciones de sistema
 # ============================================================
 
-def plantilla(modo: str, prefijo: str = "") -> str:
+def primera_linea(sub: str, segundos: float, n_planos: int = 1) -> str:
+    if sub == FL2VA:
+        return _FL2VA_FMT.format(n=max(1, n_planos), s=segundos)
+    if sub == L2VA:
+        return _L2VA_FMT.format(n=max(1, n_planos), s=segundos)
+    return PRIMERA_LINEA_I2V
+
+
+def submodo(imagen, imagen_final) -> str:
+    """En imagen a vídeo: I2VA (solo la primera), FL2VA (primera y última) o L2VA (solo la última)."""
+    if imagen_final is not None:
+        return FL2VA if imagen is not None else L2VA
+    return I2VA
+
+
+def plantilla(modo: str, prefijo: str = "", sub: str = I2VA, segundos: float = 10.0) -> str:
     if modo == I2V:
-        return (PRIMERA_LINEA_I2V + "\n\n"
+        return (primera_linea(sub, segundos) + "\n\n"
                 "integrated_multimodal_description: [Shot 1] <the style and the first frame in one or two sentences>, "
                 "<then the action in order, with the camera, who speaks and how, and each line in <d>[Language] …</d>>. "
                 + FRASE_ADULTOS + "\n"
@@ -317,10 +341,15 @@ OUTPUT FORMAT: reply ONLY with valid JSON, no text before or after, no markdown 
 }"""
 
 
-def construir_system(modo: str, meta: Dict[str, Any], body: str) -> str:
+def construir_system(modo: str, meta: Dict[str, Any], body: str, sub: str = I2VA) -> str:
+    nota = {FL2VA: "\nFIRST AND LAST FRAME: the first line names the two pictures exactly as shown; the code writes the final "
+                   "shot number and the duration in it. Prefer a single shot.",
+            L2VA: "\nLAST FRAME ONLY: <Picture 1> is the last frame of the video; the code writes the final shot number "
+                  "and the duration in the first line."}.get(sub, "") if modo == I2V else ""
     parts = [SYSTEM_CORE,
-             f"# MODE: {modo}\n\nTEMPLATE (field names, their order and the tags exactly like this):\n"
-             + plantilla(modo, str(meta.get("prefijo") or "")),
+             f"# MODE: {modo}" + (f" ({sub})" if modo == I2V else "") + nota
+             + "\n\nTEMPLATE (field names, their order and the tags exactly like this):\n"
+             + plantilla(modo, str(meta.get("prefijo") or ""), sub),
              f"# VIDEO MODEL: {meta.get('nombre') or 'MiniMax H3'}\n\n{body or DEFAULT_BODY[modo]}"]
     return ("\n\n" + "=" * 50 + "\n\n").join(parts)
 
@@ -335,8 +364,14 @@ def construir_peticion(modo: str, receta: Dict[str, Any], perfiles: List[Dict[st
                        dialogo: str, hablar: str, acento: str, camara: str, intensidad: str, nsfw: str,
                        fotogramas: int, tiempos: str, musica: str, a_quien: str = "", audio_clip: str = CONSERVAR,
                        transcripcion: str = "", muestras: Optional[List[Tuple[int, float]]] = None, n_refs: int = 0,
-                       boca: str = "", extra: str = "") -> str:
-    L = [f"MODE: {modo}"]
+                       boca: str = "", extra: str = "", sub: str = I2VA) -> str:
+    L = [f"MODE: {modo}" + (f" ({sub})" if modo == I2V else "")]
+    if modo == I2V and sub == FL2VA:
+        L.append("FRAMES: the first image you are shown is the first frame (Picture 1) and the second is the last frame "
+                 "(Picture 2): the action starts on the first and ends exactly on the last.")
+    elif modo == I2V and sub == L2VA:
+        L.append("FRAMES: the image you are shown is the LAST frame of the video (<Picture 1>): invent how the action "
+                 "gets there and end exactly on it.")
     esc = (receta or {}).get("escena") or ""
     pr = (receta or {}).get("prompt") or ""
     if modo == I2V:
@@ -472,7 +507,7 @@ def insertar_antes_de_adultos(texto: str, campo: str, frase: str) -> str:
 
 
 def validar_formato(texto: str, modo: str, segundos: float, musica: str = MUSICA_NINGUNA, prefijo: str = "",
-                    camara: str = "") -> Tuple[str, List[str], List[str]]:
+                    camara: str = "", sub: str = I2VA) -> Tuple[str, List[str], List[str]]:
     """(texto reparado, errores que vuelven a Claude, avisos para Rafa). Lo fijo lo repara el código."""
     t = (texto or "").replace("\r\n", "\n").strip()
     errores: List[str] = []
@@ -485,14 +520,16 @@ def validar_formato(texto: str, modo: str, segundos: float, musica: str = MUSICA
         t = prefijo + t.lstrip()
         avisos.append(f"Prefijo «{prefijo.strip()}» puesto por el código.")
     if modo == I2V:
-        if not t.startswith(PRIMERA_LINEA_I2V):
+        planos = [int(x) for x in _PLANO_RE.findall(t)]
+        primera = primera_linea(sub, segundos, max(planos) if planos else 1)
+        if not t.startswith(primera):
             lineas = t.split("\n")
-            if lineas and lineas[0].lstrip().startswith("For the target video"):
+            if lineas and lineas[0].lstrip().startswith(_PRIMERAS):
                 lineas = lineas[1:]
-            t = PRIMERA_LINEA_I2V + "\n\n" + "\n".join(lineas).lstrip("\n")
+            t = primera + "\n\n" + "\n".join(lineas).lstrip("\n")
             avisos.append("Primera línea de imagen a vídeo puesta por el código.")
-        elif not t[len(PRIMERA_LINEA_I2V):].startswith("\n\n"):
-            t = PRIMERA_LINEA_I2V + "\n\n" + t[len(PRIMERA_LINEA_I2V):].lstrip()
+        elif not t[len(primera):].startswith("\n\n"):
+            t = primera + "\n\n" + t[len(primera):].lstrip()
 
     if musica == MUSICA_NINGUNA:
         if re.search(r"(?m)^[ \t]*non_diegetic_music:", t):
@@ -562,9 +599,9 @@ def _palabras(texto: str, campo: str) -> int:
 
 
 def postprocesar(data: Dict[str, Any], modo: str, perfiles: List[Dict[str, Any]], choices: List[str], segundos: float,
-                 musica: str = MUSICA_NINGUNA, prefijo: str = "", camara: str = "") -> Dict[str, Any]:
+                 musica: str = MUSICA_NINGUNA, prefijo: str = "", camara: str = "", sub: str = I2VA) -> Dict[str, Any]:
     texto = str(data.get("prompt_h3") or "").replace("\\n", "\n").strip()
-    texto, errores, avisos = validar_formato(texto, modo, segundos, musica, prefijo, camara)
+    texto, errores, avisos = validar_formato(texto, modo, segundos, musica, prefijo, camara, sub)
     base = modo in (I2V, T2V)
     principal = "integrated_multimodal_description" if base else "detailed_description"
     cuerpos = " ".join(personajes_info(perfiles)).lower()
@@ -767,6 +804,9 @@ class RafaPromptVideo:
                                                 "para que Claude vea lo mismo que H3."}),
                 "receta": ("STRING", {"forceInput": True,
                                       "tooltip": "Salida «receta» de Cargar imagen con receta (o una escena a mano)."}),
+                "imagen_final": ("IMAGE", {"tooltip": "Imagen a vídeo: el último fotograma (la que va al last_frame de H3, "
+                                                      "pasada por Resolución con el lienzo de la primera). Con imagen y "
+                                                      "imagen_final, primer y último fotograma; solo con esta, el último."}),
                 "clip_guia": ("IMAGE", {"tooltip": "Swap: los fotogramas del clip guía, ya pasados por Resolución (Rafa)."}),
                 "fps": ("FLOAT", {"default": 24.0, "min": 1.0, "max": 120.0, "step": 0.001,
                                   "tooltip": "Swap: los fps del clip guía (salida de Get Video Components)."}),
@@ -810,7 +850,7 @@ class RafaPromptVideo:
     @staticmethod
     def preparar(modo, receta, peticion, dialogo, hablar, acento, camara, intensidad, nsfw, duracion_s, tiempos, musica,
                  clip_guia=None, fps=24.0, refs=None, a_quien="", personajes="", audio_clip=CONSERVAR,
-                 transcripcion="", boca="", perfil_video=AUTO, extra="") -> Dict[str, Any]:
+                 transcripcion="", boca="", perfil_video=AUTO, extra="", sub=I2VA) -> Dict[str, Any]:
         rec = leer_receta_input(receta)
         pid = perfil_de(modo, perfil_video)
         meta, body = _perfil("video", pid)
@@ -842,16 +882,16 @@ class RafaPromptVideo:
         n_refs = len([r for r in (refs or []) if r is not None])
         prefijo = str(meta.get("prefijo") or ("body_swap: " if modo == REF2VA else ""))
         return {"receta": rec, "meta": meta, "perfil": pid, "avisos": avisos, "perfiles": perfiles, "choices": choices,
-                "fotogramas": fotogramas, "muestras": muestras, "n_refs": n_refs, "prefijo": prefijo,
-                "system": construir_system(modo, meta, body),
+                "fotogramas": fotogramas, "muestras": muestras, "n_refs": n_refs, "prefijo": prefijo, "sub": sub,
+                "system": construir_system(modo, meta, body, sub),
                 "peticion": construir_peticion(modo, rec, perfiles, peticion, dialogo, hablar, acento, camara, intensidad,
                                                nsfw, fotogramas, tiempos, musica, a_quien, audio_clip, transcripcion,
-                                               muestras, n_refs, boca, extra)}
+                                               muestras, n_refs, boca, extra, sub)}
 
     def generar(self, modo, peticion, dialogo, hablar, acento, camara, intensidad, nsfw, duracion_s, tiempos, musica,
-                creatividad, seed, imagen=None, receta="", clip_guia=None, fps=24.0, ref_1=None, ref_2=None, ref_3=None,
-                ref_4=None, a_quien="", personajes="", audio_clip=CONSERVAR, transcripcion="", boca="",
-                perfil_video=AUTO, api_key="", modelo_claude=MODELO_DEFECTO, extra=""):
+                creatividad, seed, imagen=None, receta="", imagen_final=None, clip_guia=None, fps=24.0, ref_1=None,
+                ref_2=None, ref_3=None, ref_4=None, a_quien="", personajes="", audio_clip=CONSERVAR, transcripcion="",
+                boca="", perfil_video=AUTO, api_key="", modelo_claude=MODELO_DEFECTO, extra=""):
         if rps.anthropic is None:
             raise RuntimeError("Falta el SDK anthropic (requirements.txt del repo)")
         key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
@@ -866,15 +906,20 @@ class RafaPromptVideo:
         if modo in SWAPS and clip_guia is None:
             raise ValueError("El swap necesita el clip guía conectado en «clip_guia».")
         refs = [ref_1, ref_2, ref_3, ref_4]
+        sub = submodo(imagen, imagen_final) if modo == I2V else I2VA
         prep = self.preparar(modo, receta, peticion, dialogo, hablar, acento, camara, intensidad, nsfw, duracion_s,
                              tiempos, musica, clip_guia, fps, refs, a_quien, personajes, audio_clip, transcripcion, boca,
-                             perfil_video, extra)
+                             perfil_video, extra, sub)
         content: List[Dict[str, Any]] = []
         if modo == I2V:
-            b64 = imagen_a_b64(imagen)
-            if b64:
-                content.append(_bloque_imagen(b64))
-            else:
+            for etiqueta, img in (("First frame (Picture 1):", imagen if sub != L2VA else None),
+                                  ("Last frame (" + ("Picture 2" if sub == FL2VA else "<Picture 1>") + "):", imagen_final)):
+                b64 = imagen_a_b64(img)
+                if b64:
+                    if sub != I2VA:
+                        content.append({"type": "text", "text": etiqueta})
+                    content.append(_bloque_imagen(b64))
+            if not content:
                 prep["avisos"].append("Sin imagen conectada: Claude no ve la composición.")
         if modo in SWAPS:
             for i, t in prep["muestras"]:
@@ -907,7 +952,8 @@ class RafaPromptVideo:
                                            {"role": "user", "content": "Reply again with ONLY the JSON object."}]
                     continue
                 raise RuntimeError(f"La respuesta no es JSON válido ({e}): {raw[:300]}")
-            res = postprocesar(data, modo, prep["perfiles"], prep["choices"], segundos, musica, prep["prefijo"], camara)
+            res = postprocesar(data, modo, prep["perfiles"], prep["choices"], segundos, musica, prep["prefijo"], camara,
+                               prep["sub"])
             problemas = list(res["errores"])
             if res["bloqueados"]:
                 problemas.append("It contains forbidden terms: " + ", ".join(res["bloqueados"]) + ". Every person is an adult man.")
@@ -930,8 +976,8 @@ class RafaPromptVideo:
             partes.append("Lo que ve: " + res["accion_vista"])
         if res["razonamiento"]:
             partes.append(res["razonamiento"])
-        partes.append(f"Perfil: video/{prep['perfil']}.md · {prep['fotogramas']} fotogramas ({mmss(segundos)}) · "
-                      f"receta: {prep['receta'].get('origen', 'ninguna')}")
+        partes.append(f"Perfil: video/{prep['perfil']}.md · {prep['fotogramas']} fotogramas ({mmss(segundos)})"
+                      + (f" · {prep['sub']}" if modo == I2V else "") + f" · receta: {prep['receta'].get('origen', 'ninguna')}")
         for a in avisos:
             print(f"{LOG} AVISO: {a}")
         return (res["prompt_h3"], res["negativo"], prep["fotogramas"], res["guion"], "\n\n----\n\n".join(partes))

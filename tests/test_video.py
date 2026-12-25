@@ -340,6 +340,25 @@ check(req["hablar"][1]["default"] == rv.SOLO_SONIDOS and req["acento"][1]["defau
 check(opt["perfil_video"][0][0] == rv.AUTO and "h3_10eros" in opt["perfil_video"][0], opt["perfil_video"][0])
 check(rv.RafaPromptVideo.RETURN_NAMES == ("prompt_h3", "negativo", "fotogramas", "guion", "razonamiento"), "salidas")
 
+# primer y último fotograma (FL2VA) y solo el último (L2VA), con la primera línea exacta de la guía
+check(rv.submodo(1, None) == rv.I2VA and rv.submodo(1, 1) == rv.FL2VA and rv.submodo(None, 1) == rv.L2VA, "submodos")
+FL = rv.primera_linea(rv.FL2VA, 243 / 24)
+check(FL.endswith("Picture 2 (from Shot 1) aligns with the 10.12-second mark of the target video."), FL)  # 243/24 = 10,125 → «10.12» (formato .2f)
+cuerpo = BUENO[len(rv.PRIMERA_LINEA_I2V):]
+t8, _, av8 = rv.validar_formato(rv.PRIMERA_LINEA_I2V + cuerpo, rv.I2V, 243 / 24, sub=rv.FL2VA)
+check(t8.startswith(FL + "\n\n") and any("Primera línea" in a for a in av8), t8[:200])
+t9, _, _ = rv.validar_formato(cuerpo.replace("[Shot 1]", "[Shot 1]") + " [Shot 2] At 00:06.000, the camera cuts to him.",
+                              rv.I2V, 10.0, sub=rv.L2VA, camara="")
+check(t9.startswith(rv.primera_linea(rv.L2VA, 10.0, 2)), t9[:160])
+img2 = np.zeros((1, 16, 16, 3), dtype="float32")
+out, fake = run([JH(BUENO)], imagen=img2, imagen_final=img2)
+c = fake.calls[0]["messages"][0]["content"]
+check(len([x for x in c if x["type"] == "image"]) == 2 and out[0].startswith(FL) and "FL2VA" in out[4], out[0][:120])
+check("(FL2VA)" in fake.calls[0]["system"][0]["text"] and "Picture 2" in c[-1]["text"], "FL2VA en el system")
+out, fake = run([JH(BUENO)], imagen_final=img2)
+check(out[0].startswith(rv.primera_linea(rv.L2VA, 243 / 24)) and "LAST frame" in fake.calls[0]["messages"][0]["content"][-1]["text"],
+      out[0][:120])
+
 # Prompt Studio registra la receta al generar
 before = sum(1 for _ in open(REG))
 base_t.run_node([base_t.J("[P1] lying on a bed.")])
