@@ -278,6 +278,34 @@ def submodo(imagen, imagen_final) -> str:
     return I2VA
 
 
+def fotos_alis(n_refs: int) -> str:
+    """Cómo nombra la plantilla del Character Swap las vistas del personaje (como en la prueba del 22/12)."""
+    n = max(1, min(4, int(n_refs or 1)))
+    if n == 1:
+        return "<Picture 1>"
+    nombres = [f"<Picture {i}>" for i in range(1, n + 1)]
+    cuantas = {2: "two", 3: "three", 4: "four"}[n]
+    return ", ".join(nombres[:-1]) + f" and {nombres[-1]}, {cuantas} views of the same man"
+
+
+def plantilla_alis(detalles: str, fotos: str) -> str:
+    """La plantilla de activación del Character Swap v1.1 de Alissonerdx, tal cual (docs/character-swap.md: «Use this
+    template as it is, on one line… Do not modify any part except {details}»); la misma del 22/12 (plan_swap.py). Lleva
+    «clothing» en su frase fija; «completely naked» va en los detalles."""
+    return ("body_swap: subject_definitions: <Subject 1> is the " + detalles + " shown in " + fotos + ", whose identity, "
+            "face, head, hair or fur, skin, body shape, proportions and clothing define the character in the target video. "
+            "The guide video provides the scene and the performance: its background, environment, lighting, camera, framing, "
+            "body pose, hand and arm movement, head rotation, gaze direction, lip movement and facial expression, frame by "
+            "frame; only the main subject of the guide video is replaced: its face, hair, body and clothing become "
+            "<Subject 1>.  summary: [video generation + reference] Replace the guide subject with <Subject 1>, keeping the "
+            "scene, camera and the complete motion and performance of the guide video.  detailed_description: [Shot 1] "
+            "<Subject 1> takes the exact place of the guide subject and moves with the same timing, body pose, gestures, "
+            "head motion, gaze, speech and facial expressions, while keeping the complete identity from " + fotos + ": "
+            "facial structure, hair or fur, skin, body shape and clothing stay stable in every frame. The background, "
+            "lighting, colors and camera of the guide video are preserved. Prevent identity drift, clothing changes, "
+            "texture crawling and flicker. " + FRASE_ADULTOS)
+
+
 def plantilla(modo: str, prefijo: str = "", sub: str = I2VA, segundos: float = 10.0) -> str:
     if modo == I2V:
         return (primera_linea(sub, segundos) + "\n\n"
@@ -291,6 +319,10 @@ def plantilla(modo: str, prefijo: str = "", sub: str = I2VA, segundos: float = 1
                 "and his place in the frame>, <then the action in order, with the camera and the lines>. " + FRASE_ADULTOS + "\n"
                 "overall_soundscape: <the place, the sounds of the action, the wordless human sounds>\n"
                 "non_diegetic_music: N/A")
+    if modo == REF2VA:
+        return ("prompt_h3 holds ONLY the details: one line describing <Subject 1> from head to toe, starting with the sex "
+                "(«Male, older man, very heavyset obese build, …, completely naked»), with no tags, no sections and no final "
+                "period. The code puts it into the LoRA's fixed one-line template:\n" + plantilla_alis("{details}", "{pictures}"))
     return ((prefijo or "")
             + "subject_definitions: <the definitions of <Video 1>, <Picture n> and <Subject n>>\n"
             "summary: <[video editing …] and what the target video shows>\n"
@@ -306,7 +338,8 @@ DEFAULT_BODY = {
          "its first instant to the end, in order.",
     T2V: "Text to video: open with the style, the place and the light, then each man with his traits, then the action in order.",
     VIGGLE: "Viggle edits <Video 1> into the target video: describe the final video, never give orders such as \"replace\".",
-    REF2VA: "Character Swap: the guide clip sets the scene and the performance; <Subject 1> is defined by the reference views.",
+    REF2VA: "Character Swap: the guide clip sets the scene and the performance; write only the details of <Subject 1> from "
+            "head to toe, starting with the sex.",
 }
 
 SYSTEM_CORE = """You write MiniMax H3 prompts: one structured text that drives the picture, the motion, the camera, the voices, the dialogue and the sound of a video in a single pass, for Rafa's adult, photorealistic, explicit work between adult men.
@@ -325,7 +358,7 @@ TIME: the request gives the duration in frames and seconds. The action fills the
 
 CAMERA: type, amplitude and speed in one natural sentence inside the shot ("The camera holds a static shot", "The camera pushes in with small amplitude at slow speed toward …", a slow pull-out, a slow pan, a slow arc shot around, a slightly shaking handheld camera, a tracking shot, a POV shot).
 
-VOICE AND DIALOGUE: each speaker carries (S1), (S2) in the order he is first heard, and (S1,S2) when they speak at once; who does not speak carries no number. Outside <d>: who speaks (his visible traits and adult age) and HOW he says it, with the verb ("whispers", "moans", "says while laughing", "says, stressing the word …", "shouts"): that is what H3 obeys. Describing the tone, the timbre, the masculinity or the accent changes nothing: use the short voice phrase given for the character, and nothing more about the voice. Inside <d>: only the language tag ([Spanish] or [English]) and the literal line, for example <d>[Spanish] …</d>. Rafa's lines go exactly as he wrote them, never translated or corrected. An accent is written into the line itself, as it is pronounced. Moans can go inside <d> ("Mmm… ahh…") or be described between lines; breathing, panting and laughter go in overall_soundscape. To speak while laughing, the line starts with "jajaja" and the gesture is described. Off-screen voice: "says in an off-screen voiceover:" and then that his lips stay closed. When a man speaks, say that his lips move with his words.
+VOICE AND DIALOGUE: each speaker carries (S1), (S2) in the order he is first heard, and (S1,S2) when they speak at once; who does not speak carries no number. Outside <d>: who speaks (his visible traits and adult age) and HOW he says it, with the verb ("whispers", "moans", "says while laughing", "says, stressing the word …", "shouts"): that is what H3 obeys. Describing the tone, the timbre, the masculinity or the accent changes nothing: use the short voice phrase given for the character, and nothing more about the voice. Inside <d>: only the language tag ([Spanish] or [English]) and the literal line, for example <d>[Spanish] …</d>. Rafa's lines keep their words exactly as he wrote them: never translated, never changed, nothing added or removed. When a character's speech is written as it is pronounced (Andalusian), respell those same words the way they sound (for example «estás» → «ehtá'»), and only that. Moans can go inside <d> with their language tag (<d>[Spanish] Mmm… ahh…</d>) or be described between lines; breathing, panting and laughter go in overall_soundscape. To speak while laughing, the line starts with "jajaja" and the gesture is described. Off-screen voice: "says in an off-screen voiceover:" and then that his lips stay closed. When a man speaks, say that his lips move with his words.
 
 SOUND AND MUSIC: overall_soundscape has 1 to 4 sentences with the place, the sounds of the action and the wordless human sounds; "N/A" only if silence is asked for. non_diegetic_music is "N/A" unless music is asked for.
 
@@ -409,27 +442,34 @@ def construir_peticion(modo: str, receta: Dict[str, Any], perfiles: List[Dict[st
                  "character, and put them inside <d>.")
     else:
         L.append("DIALOGUE: none. No words at all: only moans, groans, heavy breathing and other wordless sounds "
-                 "(moans may go inside <d> as sounds, like «Mmm… ahh…»).")
+                 "(moans may go inside <d> as sounds, with their tag: <d>[Spanish] Mmm… ahh…</d>).")
     L.append(f"NSFW LEVEL: {nsfw}." + (" Explicit sex, named." if nsfw == "explicit" else
                                        " Nudity or tension, no explicit acts." if nsfw == "suggestive"
                                        else " No nudity, no sexual content."))
-    L.append(f"INTENSITY OF THE MOTION: {intensidad} "
-             + {"suave": "(slow, sensual)", "media": "(natural pace)", "intensa": "(fast, vigorous, energetic)"}
-             .get(intensidad, ""))
-    cam = CAMARA_EN.get(camara, "")
-    L.append("CAMERA: " + (f"{cam} (one sentence inside the shot)." if cam
-                           else "choose what suits the action; prefer a static shot unless motion helps."))
     seg = fotogramas / float(FPS)
-    L.append(f"DURATION: {fotogramas} frames at 24 fps = {seg:.2f} seconds (the clip ends at {mmss(seg)}).")
-    L.append({MARCAS_5: "TIMING: one action segment every 5 seconds inside the single shot, written «At 00:05.000, …», "
-                        "increasing, all inside the duration.",
-              SIN_MARCAS: "TIMING: a single shot, the action told in order, with no timestamps.",
-              CORTES: "TIMING: shot cuts allowed: «[Shot N] At MM:SS.mmm, the camera cuts to …», in order and inside the "
-                      "duration."}[_tiempos_efectivos(tiempos, seg)])
+    if modo in SWAPS:
+        L.append("CAMERA AND MOTION: exactly as in the clip; do not add any camera movement or change the pace.")
+        L.append(f"DURATION: {fotogramas} frames at 24 fps = {seg:.2f} seconds (the clip ends at {mmss(seg)}).")
+        L.append("TIMING: follow the clip: tell the action in order using the timestamps of the frames you were shown "
+                 "(they are on the target video's 24 fps timeline); a single shot, no cuts.")
+    else:
+        L.append(f"INTENSITY OF THE MOTION: {intensidad} "
+                 + {"suave": "(slow, sensual)", "media": "(natural pace)", "intensa": "(fast, vigorous, energetic)"}
+                 .get(intensidad, ""))
+        cam = CAMARA_EN.get(camara, "")
+        L.append("CAMERA: " + (f"{cam} (one sentence inside the shot)." if cam
+                               else "choose what suits the action; prefer a static shot unless motion helps."))
+        L.append(f"DURATION: {fotogramas} frames at 24 fps = {seg:.2f} seconds (the clip ends at {mmss(seg)}).")
+        L.append({MARCAS_5: "TIMING: one action segment every 5 seconds inside the single shot, written «At 00:05.000, …», "
+                            "increasing, all inside the duration.",
+                  SIN_MARCAS: "TIMING: a single shot, the action told in order, with no timestamps.",
+                  CORTES: "TIMING: shot cuts allowed: «[Shot N] At MM:SS.mmm, the camera cuts to …», in order and inside "
+                          "the duration."}[_tiempos_efectivos(tiempos, seg)])
     L.append("MUSIC: none: write «non_diegetic_music: N/A»." if musica == MUSICA_NINGUNA
              else "MUSIC: choose a short background music description that fits the scene, in non_diegetic_music.")
     if modo in SWAPS:
-        L.append(f"WHO IS THE NEW MAN (Rafa's words, in Spanish): {(a_quien or '').strip() or 'the main performer of the clip'}.")
+        L.append("WHICH MAN OF THE CLIP IS REPLACED (Rafa's words, in Spanish): "
+                 f"{(a_quien or '').strip() or 'the main performer of the clip'}.")
         if modo == VIGGLE:
             L.append("SOUND OF THE CLIP: " + ("kept: <Audio 1> is the sound of <Video 1>, reused (fully_copy), and the new "
                                              "man's mouth moves with it." if audio_clip == CONSERVAR else
@@ -440,6 +480,9 @@ def construir_peticion(modo: str, receta: Dict[str, Any], perfiles: List[Dict[st
             L.append("WHAT IS SAID IN THE CLIP: unknown (you cannot hear it); do not invent what the clip says.")
         if muestras:
             L.append("FRAMES OF THE CLIP you are shown, in order: " + ", ".join(f"frame at {mmss(t)}" for _, t in muestras))
+        if not n_refs:
+            L.append("NO PICTURES: there is no <Picture n> in this video; never write <Picture n>, and define <Subject 1> "
+                     "only with the characters section.")
         if n_refs:
             if modo == VIGGLE:
                 L.append("<Picture 1> is the image shown after the frames: the painted first frame of the target video.")
@@ -515,10 +558,8 @@ def validar_formato(texto: str, modo: str, segundos: float, musica: str = MUSICA
     base = modo in (I2V, T2V)
     campos = CAMPOS_BASE if base else SECCIONES_REF
     principal = "integrated_multimodal_description" if base else "detailed_description"
-
-    if modo == REF2VA and prefijo.strip() and not t.startswith(prefijo.strip()):
-        t = prefijo + t.lstrip()
-        avisos.append(f"Prefijo «{prefijo.strip()}» puesto por el código.")
+    if modo == REF2VA:
+        return t, errores, avisos  # la plantilla fija la monta el código (postprocesar): no hay secciones que validar
     if modo == I2V:
         planos = [int(x) for x in _PLANO_RE.findall(t)]
         primera = primera_linea(sub, segundos, max(planos) if planos else 1)
@@ -573,7 +614,7 @@ def validar_formato(texto: str, modo: str, segundos: float, musica: str = MUSICA
     t, puesta = anclar_adultos(t, principal)
     if puesta:
         avisos.append("Frase de adultos puesta al final del campo principal por el código.")
-    if camara == "fija":
+    if camara == "fija" and base:
         tr = _tramo(t, principal)
         if tr and not _FIJA_RE.search(t[tr[0]:tr[1]]):
             t = insertar_antes_de_adultos(t, principal, CAMARA_EN["fija"])
@@ -599,9 +640,21 @@ def _palabras(texto: str, campo: str) -> int:
 
 
 def postprocesar(data: Dict[str, Any], modo: str, perfiles: List[Dict[str, Any]], choices: List[str], segundos: float,
-                 musica: str = MUSICA_NINGUNA, prefijo: str = "", camara: str = "", sub: str = I2VA) -> Dict[str, Any]:
+                 musica: str = MUSICA_NINGUNA, prefijo: str = "", camara: str = "", sub: str = I2VA,
+                 n_refs: int = 0) -> Dict[str, Any]:
     texto = str(data.get("prompt_h3") or "").replace("\\n", "\n").strip()
+    avisos_ref: List[str] = []
+    if modo == REF2VA:
+        detalles = re.sub(r"\s+", " ", texto).strip().rstrip(".").strip()
+        if detalles.lower().startswith("body_swap:") or "subject_definitions:" in detalles:
+            m = re.search(r"<Subject 1> is the (.+?) shown in <Picture", detalles)
+            detalles = m.group(1).strip() if m else detalles
+            avisos_ref.append("Claude devolvió la plantilla entera: el código se queda con los detalles.")
+        if not detalles.lower().startswith("male"):
+            avisos_ref.append("Los detalles no empiezan por el sexo («Male, …»), como pide el autor del LoRA. Revísalo.")
+        texto = plantilla_alis(detalles, fotos_alis(n_refs))
     texto, errores, avisos = validar_formato(texto, modo, segundos, musica, prefijo, camara, sub)
+    avisos = avisos_ref + avisos
     base = modo in (I2V, T2V)
     principal = "integrated_multimodal_description" if base else "detailed_description"
     cuerpos = " ".join(personajes_info(perfiles)).lower()
@@ -619,8 +672,8 @@ def postprocesar(data: Dict[str, Any], modo: str, perfiles: List[Dict[str, Any]]
         bloques = max(1.0, segundos / 5.0)
         if n and (n < 50 * bloques * 0.6 or n > 110 * bloques * 1.4):
             avisos.append(f"Campo principal de {n} palabras (lo esperado, unas {int(50 * bloques)}-{int(110 * bloques)}).")
-    elif modo == REF2VA and n and (n < 300 or n > 600):
-        avisos.append(f"detailed_description de {n} palabras (lo que pide la guía, 350-500).")
+    elif modo == REF2VA:
+        pass  # la plantilla del autor es fija: no se mide su longitud
     dialogos = data.get("dialogos") if isinstance(data.get("dialogos"), list) else []
     if dialogos and len(dialogos) != texto.count("<d>"):
         avisos.append(f"{len(dialogos)} diálogos en la lista y {texto.count('<d>')} en el prompt.")
@@ -843,8 +896,9 @@ class RafaPromptVideo:
         # El resto de entradas ya entra en la caché de ComfyUI; aquí, el contenido de los perfiles.
         h = hashlib.sha256()
         h.update((rps._read(os.path.join("video", perfil_de(modo, perfil_video) + ".md")) or "<missing>").encode("utf-8"))
-        for c in elegidos({}, personajes):
-            h.update((rps._read(os.path.join("personajes", c.partition("/")[0] + ".md")) or "<missing>").encode("utf-8"))
+        # Todas las fichas de personaje: los de la receta solo se saben al ejecutar (revisor, 25/12/2026)
+        for pid in rps._list_ids("personajes"):
+            h.update((rps._read(os.path.join("personajes", pid + ".md")) or "").encode("utf-8"))
         return h.hexdigest()
 
     @staticmethod
@@ -876,7 +930,7 @@ class RafaPromptVideo:
             if abs(float(fps) - FPS) > 0.01:
                 avisos.append(f"El clip va a {float(fps):g} fps y H3 genera a 24: pásalo antes a 24 fps o el movimiento "
                               "cambiará de velocidad.")
-            muestras = muestrear_clip(n, float(fps) or FPS)
+            muestras = muestrear_clip(n, FPS)  # H3 genera a 24: los segundos de la línea del vídeo nuevo
         else:
             fotogramas = fotogramas_h3(duracion_s)
         n_refs = len([r for r in (refs or []) if r is not None])
@@ -906,6 +960,8 @@ class RafaPromptVideo:
         if modo in SWAPS and clip_guia is None:
             raise ValueError("El swap necesita el clip guía conectado en «clip_guia».")
         refs = [ref_1, ref_2, ref_3, ref_4]
+        if modo == REF2VA and not any(r is not None for r in refs):
+            raise ValueError("El swap con Ref2VA necesita al menos una vista del personaje en «ref_1».")
         sub = submodo(imagen, imagen_final) if modo == I2V else I2VA
         prep = self.preparar(modo, receta, peticion, dialogo, hablar, acento, camara, intensidad, nsfw, duracion_s,
                              tiempos, musica, clip_guia, fps, refs, a_quien, personajes, audio_clip, transcripcion, boca,
@@ -952,8 +1008,8 @@ class RafaPromptVideo:
                                            {"role": "user", "content": "Reply again with ONLY the JSON object."}]
                     continue
                 raise RuntimeError(f"La respuesta no es JSON válido ({e}): {raw[:300]}")
-            res = postprocesar(data, modo, prep["perfiles"], prep["choices"], segundos, musica, prep["prefijo"], camara,
-                               prep["sub"])
+            res = postprocesar(data, modo, prep["perfiles"], prep["choices"], segundos, musica, prep["prefijo"],
+                               camara if modo not in SWAPS else "", prep["sub"], prep["n_refs"])
             problemas = list(res["errores"])
             if res["bloqueados"]:
                 problemas.append("It contains forbidden terms: " + ", ".join(res["bloqueados"]) + ". Every person is an adult man.")

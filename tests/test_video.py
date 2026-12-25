@@ -130,7 +130,8 @@ check(neg.startswith("woman, extra arms, young") and neg.count("woman") == 1 and
 
 # plantillas
 check(rv.plantilla(rv.I2V).startswith(rv.PRIMERA_LINEA_I2V), "plantilla I2V")
-check(rv.plantilla(rv.REF2VA, "body_swap: ").startswith("body_swap: subject_definitions:"), "plantilla Ref2VA")
+check(rv.plantilla(rv.REF2VA).startswith("prompt_h3 holds ONLY the details") and "body_swap: subject_definitions:" in rv.plantilla(rv.REF2VA),
+      "plantilla Ref2VA: solo los detalles, dentro de la plantilla del autor")
 
 BUENO = (rv.PRIMERA_LINEA_I2V + "\n\n"
          "integrated_multimodal_description: [Shot 1] Live-action, photorealistic, phone-camera look: a heavyset older man "
@@ -179,8 +180,8 @@ _, err5, _ = rv.validar_formato(VIG, rv.VIGGLE, 5.17)
 check(any("never give orders" in e and "replacing" in e for e in err5), err5)
 _, err6, _ = rv.validar_formato(VIG_OK, rv.VIGGLE, 5.17)
 check(not err6, err6)
-t7, _, av7 = rv.validar_formato(VIG_OK, rv.REF2VA, 5.17, prefijo="body_swap: ")
-check(t7.startswith("body_swap: subject_definitions:") and any("Prefijo" in a for a in av7), t7[:60])
+t7, err7, av7 = rv.validar_formato(rv.plantilla_alis("Male, older man", "<Picture 1>"), rv.REF2VA, 5.17)
+check(t7.startswith("body_swap: subject_definitions:") and not err7 and not av7, (err7, av7))  # la plantilla fija no se toca
 
 
 def JH(prompt, guion="0-10 s: se recuesta y susurra.", **extra):
@@ -316,10 +317,34 @@ except ValueError:
 out, _ = run([JH(VIG_OK)], modo=rv.VIGGLE, clip_guia=np.zeros((130, 48, 80, 3), dtype="float32"), fps=30.0,
              personajes="alfa", receta="")
 check(out[2] == 124 and "130 fotogramas" in out[4] and "30 fps" in out[4], out[4])
-out, fake = run([JH(VIG_OK)], modo=rv.REF2VA, clip_guia=clip, ref_1=ref, ref_2=ref, ref_3=ref, ref_4=ref,
-                personajes="alfa", receta="")
-check(out[0].startswith("body_swap: ") and "<Picture 1> to <Picture 4>" in fake.calls[0]["messages"][0]["content"][-1]["text"],
-      out[0][:40])
+# Ref2VA: Claude escribe solo los detalles y el código los mete en la plantilla fija del autor (revisor, 25/12)
+DET = "Male, older man, very heavyset obese build, huge round hairy belly, shaved head, thick gray mustache, completely naked"
+out, fake = run([JH(DET + ".")], modo=rv.REF2VA, clip_guia=clip, ref_1=ref, ref_2=ref, ref_3=ref, ref_4=ref,
+                personajes="alfa", receta="", a_quien="el del sillón")
+check(out[0] == rv.plantilla_alis(DET, rv.fotos_alis(4)) and "Formato sin arreglar" not in out[4], out[0][:160])
+check("four views of the same man" in out[0] and out[0].endswith(rv.FRASE_ADULTOS) and "\n" not in out[0], out[0][-120:])
+check("<Picture 1> to <Picture 4>" in fake.calls[0]["messages"][0]["content"][-1]["text"], "vistas en la petición")
+out, _ = run([JH(rv.plantilla_alis(DET, "<Picture 1>"))], modo=rv.REF2VA, clip_guia=clip, ref_1=ref, personajes="alfa",
+             receta="")
+check(out[0] == rv.plantilla_alis(DET, "<Picture 1>") and "plantilla entera" in out[4], out[4])
+try:
+    run([JH(DET)], modo=rv.REF2VA, clip_guia=clip, personajes="alfa", receta="")
+    check(False, "Ref2VA sin vistas")
+except ValueError:
+    OK += 1
+# en el swap no se piden cámara ni intensidad, ni se inserta la cámara fija; a quién se cambia, bien dicho
+out, fake = run([JH(VIG_OK)], modo=rv.VIGGLE, clip_guia=clip, ref_1=ref, personajes="alfa", receta="", camara="fija",
+                a_quien="el tumbado")
+pet = fake.calls[0]["messages"][0]["content"][-1]["text"]
+check("CAMERA AND MOTION: exactly as in the clip" in pet and "INTENSITY" not in pet and "static shot" not in out[0]
+      and "WHICH MAN OF THE CLIP IS REPLACED" in pet and "el tumbado" in pet, pet)
+out, fake = run([JH(VIG_OK)], modo=rv.VIGGLE, clip_guia=clip, personajes="alfa", receta="")
+check("NO PICTURES" in fake.calls[0]["messages"][0]["content"][-1]["text"], "Viggle sin pintado")
+# los fotogramas del clip llevan los segundos de la línea de 24 fps aunque el clip vaya a 30
+out, fake = run([JH(VIG_OK)], modo=rv.VIGGLE, clip_guia=clip, fps=30.0, ref_1=ref, personajes="alfa", receta="")
+check("frame at 00:05.125" in fake.calls[0]["messages"][0]["content"][-1]["text"], "segundos a 24 fps")
+# los gemidos dentro de <d> llevan su etiqueta en los ejemplos
+check("<d>[Spanish] Mmm… ahh…</d>" in rv.SYSTEM_CORE and "respell those same words" in rv.SYSTEM_CORE, "ejemplos con etiqueta")
 
 # perfiles de video/ desde .md; un perfil de otro modo avisa
 os.makedirs(os.path.join(PERF, "video"), exist_ok=True)
