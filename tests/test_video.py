@@ -284,14 +284,66 @@ open(os.path.join(PERF, "personajes", "delta.md"), "w").write(
 rd = json.dumps({"escena": "x", "personajes": ["delta"]})
 out, fake = run([JH(BUENO)], receta=rd)
 pet = fake.calls[0]["messages"][0]["content"][-1]["text"]
-check("voice phrase «a deep voice»" in pet and "Andalusian" in pet and "de Huelva" in pet, pet)
+# 27/12: la frase de voz lleva de dónde es su español (sin «from Spain», el andaluz de P2 sonó sudamericano)
+check("voice phrase «a deep voice, with a strong Andalusian accent from southern Spain»" in pet and "de Huelva" in pet, pet)
 out, fake = run([JH(BUENO)], receta=rd, acento=rv.CASTELLANO)
-check("Castilian" in fake.calls[0]["messages"][0]["content"][-1]["text"], "acento forzado")
+pet = fake.calls[0]["messages"][0]["content"][-1]["text"]
+check("Castilian" in pet and "with a Castilian Spanish accent from Spain»" in pet, "acento forzado")
+out, fake = run([JH(BUENO)], receta=rd, acento=rv.INGLES)
+pet = fake.calls[0]["messages"][0]["content"][-1]["text"]
+check("voice phrase «a deep voice»" in pet and "Spain" not in pet.split("voice phrase")[1][:60], "inglés sin acento de España")
 out, fake = run([JH(BUENO)], dialogo="S1, susurrando: No pares", hablar=rv.SOLO_SONIDOS)
 pet = fake.calls[0]["messages"][0]["content"][-1]["text"]
 check("S1, susurrando: No pares" in pet and "No words at all" not in pet, pet)
 out, fake = run([JH(BUENO)], hablar=rv.PROPONE)
 check("Propose a few short lines" in fake.calls[0]["messages"][0]["content"][-1]["text"], "propone")
+
+# 27/12: el nivel NSFW es un techo (Rafa); «continúa y escala» lo desarrolla
+check(rv.MODELO_DEFECTO == "claude-opus-5-5", rv.MODELO_DEFECTO)
+check("CEILING, not an order" in rv.SYSTEM_CORE and "never invent a new act" in rv.SYSTEM_CORE, "techo en el system")
+out, fake = run([JH(BUENO)])
+pet = fake.calls[0]["messages"][0]["content"][-1]["text"]
+check("add no new act" in pet and "a ceiling and not an order" in pet and "CONTINUE AND ESCALATE" not in pet, pet)
+check("LENGTH: the main field has about 101-222 words" in pet, "longitud pedida a 10 s")
+out, fake = run([JH(BUENO)], peticion="Continúa y escala lo que está haciendo")
+check("CONTINUE AND ESCALATE" in fake.calls[0]["messages"][0]["content"][-1]["text"], "salida para escalar")
+out, fake = run([JH(BUENO)], peticion="continua y escala", nsfw="suggestive")
+check("CONTINUE AND ESCALATE" not in fake.calls[0]["messages"][0]["content"][-1]["text"], "sin escalar fuera de explicit")
+# lo que no cabe se deja fuera y se dice; los gemidos con su (S#); sin «jajaja» en las frases de Rafa
+check("WHAT FITS" in rv.SYSTEM_CORE and "(S1) moans: <d>[Spanish] Mmm… ahh…</d>" in rv.SYSTEM_CORE
+      and 'the line starts with "jajaja"' not in rv.SYSTEM_CORE and 'never add "jajaja"' in rv.SYSTEM_CORE, "system 27/12")
+out, fake = run([JH(BUENO)])
+check("he (S1) moans: <d>[Spanish] Mmm… ahh…</d>" in fake.calls[0]["messages"][0]["content"][-1]["text"], "ejemplo con (S1)")
+
+# 27/12: un <d> sin su (S#) y una voz en off sin labios cerrados vuelven a Claude
+SIN_S = BUENO.replace("the heavyset older man (S1) whispers", "the heavyset older man whispers")
+_, e10, _ = rv.validar_formato(SIN_S, rv.I2V, 10.0, camara="fija")
+check(any("speaker tag" in e for e in e10), e10)
+OFF = BUENO.replace("the heavyset older man (S1) whispers:", "a man (S1) says in an off-screen voiceover:").replace(
+    "His lips move with his words, and he keeps", "He keeps")
+_, e11, _ = rv.validar_formato(OFF, rv.I2V, 10.0, camara="fija")
+check(any("lips remain closed" in e for e in e11), e11)
+_, e12, _ = rv.validar_formato(OFF.replace("He keeps", "His lips remain closed, and he keeps"), rv.I2V, 10.0, camara="fija")
+check(not any("lips remain closed" in e for e in e12), e12)
+out, fake = run([JH(SIN_S), JH(BUENO)])
+check(len(fake.calls) == 2 and out[0] == BUENO and "speaker tag" in fake.calls[1]["messages"][-1]["content"], "reintento (S#)")
+
+# 27/12: en clips de 7 s o menos el prompt largo vuelve a Claude; en los largos, solo aviso
+relleno = " He breathes slowly and keeps looking at the camera with a calm, steady, warm expression." * 20
+LARGO = BUENO.replace("The camera holds a static shot.", "The camera holds a static shot." + relleno)
+LARGO5 = LARGO.replace("At 00:05.000, he", "Then he")
+r5 = rv.postprocesar(json.loads(JH(LARGO5)), rv.I2V, [], [], 124 / 24, camara="fija")
+check(any("main field has" in e for e in r5["errores"]), r5["errores"])
+r10 = rv.postprocesar(json.loads(JH(LARGO)), rv.I2V, [], [], 243 / 24, camara="fija")
+check(not any("main field has" in e for e in r10["errores"]) and any("Campo principal" in a for a in r10["avisos"]),
+      (r10["errores"], r10["avisos"]))
+# los diálogos que no caben en la duración avisan
+FRASE = "Hola, guapo. ¿Qué tá ehtá' hoy? Ven aquí, que te ehtaba ehperando dehde hase un rato, quiyo, de verdad."
+DIAL = BUENO.replace("At 00:05.000, he", "Then he").replace("¿Qué tá ehtá' hoy?… quiyo", FRASE)
+r6 = rv.postprocesar(json.loads(JH(DIAL)), rv.I2V, [], [], 124 / 24, camara="fija")
+check(any("Los diálogos suman" in a for a in r6["avisos"]), r6["avisos"])
+r7 = rv.postprocesar(json.loads(JH(BUENO)), rv.I2V, [], [], 243 / 24, camara="fija")
+check(not any("Los diálogos suman" in a for a in r7["avisos"]), r7["avisos"])
 
 # imagen -> JPEG en el mensaje, antes del texto
 out, fake = run([JH(BUENO)], imagen=np.zeros((1, 16, 16, 3), dtype="float32"))

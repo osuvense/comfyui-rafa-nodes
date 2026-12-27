@@ -30,6 +30,16 @@ Modos: imagen a vídeo, texto a vídeo, swap con Viggle y swap con Ref2VA (Aliss
 Valores por defecto (Rafa, 25/12/2026): sin diálogo escrito, solo gemidos y respiración;
 acento según la ficha (Frypex, andaluz escrito como se pronuncia); en el swap con Viggle se
 queda el sonido del clip; sin música de fondo.
+v2.1 (27/12/2026, tras puntuar el bloque P):
+- El nivel NSFW es un techo, no una orden (Rafa): sin petición, solo lo que ya enseña la
+  imagen y lo que dice el diálogo; «continúa y escala» en la petición lo desarrolla.
+- La frase de voz lleva de dónde es su español («from southern Spain»): sin eso, el andaluz
+  escrito sonó sudamericano (P2); es lo que Rafa aprobó el 23/12.
+- Lo que no cabe en la duración no se mete: Claude lo deja fuera y lo dice; la petición le da
+  las palabras que caben; el código avisa si los diálogos no caben y, en clips de 7 s o menos,
+  devuelve el prompt largo para acortarlo.
+- Vuelve a Claude un <d> sin su (S#) o una voz en off sin «lips remain closed».
+- Modelo por defecto: claude-opus-5-5 (Sonnet 5.5 se quedó corto en las pruebas del 25/12).
 
 Lógica en funciones sin ComfyUI (construir_*, validar_formato, ...) para la app.
 """
@@ -52,7 +62,7 @@ except ImportError:
 LOG = "[RafaVideo]"
 NINGUNO = rps.NINGUNO
 AUTO = "auto"
-MODELO_DEFECTO = "claude-sonnet-5-5"  # el que Rafa usa en sus flujos (25/12/2026); lo fija la prueba sin pod
+MODELO_DEFECTO = "claude-opus-5-5"  # 27/12/2026: Sonnet 5.5 se quedó corto en las dos rondas con la API (25/12)
 MAX_TOKENS = 16000  # con el razonamiento de los modelos 5.x, 2.048 se quedaba corto
 FPS = 24
 
@@ -74,6 +84,15 @@ ACENTO_EN = {
               "(«¿Qué tá ehtá' hoy?», «dehde hase un rato»), «quiyo» as a friendly filler between adult men."),
     INGLES: "English, with the [English] tag.",
 }
+# Lo que se añade a la frase de voz para que H3 no saque un español de América (25/12, P2):
+# la frase del 23/12 que Rafa aprobó decía «with a strong Andalusian accent from southern Spain».
+ACENTO_VOZ = {
+    CASTELLANO: "with a Castilian Spanish accent from Spain",
+    ANDALUZ: "with a strong Andalusian accent from southern Spain",
+    INGLES: "",
+}
+PALABRAS_POR_SEGUNDO = 2.5  # 0,4 s por palabra (perfil h3_10eros, medido el 23/12)
+CONTINUAR_RE = re.compile(r"\bcontin[uú]a\w*\s+y\s+escal\w*", re.I)
 
 CAMARAS = ["fija", "auto", "push-in lento", "pull-out lento", "paneo lento", "órbita lenta", "mano", "seguimiento", "POV"]
 CAMARA_EN = {
@@ -115,6 +134,9 @@ _TS_RE = re.compile(r"\b(\d{2}):(\d{2})\.(\d{3})\b")
 _AT_RE = re.compile(r"\bAt (\d{2}):(\d{2})\.(\d{3})\b")
 _HABLANTE_RE = re.compile(r"\(S\d+(?:\s*,\s*S\d+)*\)")
 _D_RE = re.compile(r"<d>(.*?)</d>", re.S)
+_VOZ_OFF_RE = re.compile(r"\boff-screen voice-?over\b", re.I)
+_LABIOS_CERRADOS_RE = re.compile(r"\blips\b[^.]{0,40}\b(remain|stay|kept|keep|are)\b[^.]{0,20}\b(closed|shut|still|sealed)\b",
+                                 re.I)
 _PLANO_RE = re.compile(r"\[Shot (\d+)\]")
 _PRIMERAS = ("For the target video", "How the reference pictures align")
 _ORDENES_RE = re.compile(r"\b(replac\w*|swap\w*|change[sd]? into|instead of|turn(?:s|ed)? into)\b", re.I)
@@ -247,7 +269,11 @@ def voz_info(perfiles: List[Dict[str, Any]], acento: str) -> List[str]:
         meta = p.get("meta") or {}
         voz = str(meta.get("voz") or "").strip() or "a deep adult male voice"
         habla = str(meta.get("habla") or "").strip()
-        out.append(f"{p['trigger']}: voice phrase «{voz}»; speech: {ACENTO_EN[acento_de(p, acento)]}"
+        ac = acento_de(p, acento)
+        extra_voz = ACENTO_VOZ.get(ac, "")
+        if extra_voz and "spain" not in voz.lower():
+            voz = f"{voz.rstrip(',.')}, {extra_voz}"
+        out.append(f"{p['trigger']}: voice phrase «{voz}»; speech: {ACENTO_EN[ac]}"
                    + (f" ({habla})" if habla else ""))
     return out
 
@@ -347,7 +373,7 @@ SYSTEM_CORE = """You write MiniMax H3 prompts: one structured text that drives t
 ABSOLUTE SAFETY RULE (non-negotiable): NEVER write "young", "younger", "youth", "youthful", "teen", "boy" or any variant, in any language, also inside the dialogue. Every person is an adult man. When you introduce a speaker, use only adult ages ("adult", "middle-aged", "older", "mature"), never a "young" or "youthful" voice.
 MEN ONLY: there are no women in this work. Never write "woman", "female", "girl", "feminine", "lady", "breasts" or any female anatomy; for a man's chest write "chest" or "pecs".
 
-Adult content: explicit sex between adults is a normal part of this work; name acts and anatomy directly when the NSFW level asks for it. No euphemisms, no moralising.
+Adult content: explicit sex between adults is a normal part of this work; when the scene has acts or anatomy, name them directly, never softened. No euphemisms, no moralising. The NSFW level is a CEILING, not an order: it says how far you may go and how plainly you name things, never that you must add sex. Write only the acts that Rafa's request asks for or that the image (or the clip) already shows; never invent a new act, never escalate and never add a finish (cum) that nobody asked for. Only when the request asks to continue and escalate, develop the act of the image further.
 
 IDENTITY: for WHERE people are and WHAT they are doing, trust the image or the frames. For WHO they are and what their BODIES are like, trust the CHARACTERS section and the recipe, never your own impression: if a character is described as obese, heavyset, old or hairy, he is. Never invent a body type (never "muscular", "athletic", "slim", "toned") that the characters section does not give. Describe each man with the same short traits, worded the same way every time. Never write the character labels, names or trigger words: the video model does not know them.
 ONLY THE PEOPLE YOU SEE: describe only the people who are clearly visible. Never write groups that are only partly in frame or implied ("others", "the crowd", "someone", "the men surrounding him"), never let anyone arrive or enter the frame, and never ask for a face that is not already visible.
@@ -355,10 +381,11 @@ ONLY THE PEOPLE YOU SEE: describe only the people who are clearly visible. Never
 FORMAT: follow the TEMPLATE of the mode exactly: the field or section names, their order, the tags (<Picture n>, <Subject n>, <Video n>, <Audio n>, [Shot n]) and the timestamps. Each field starts on its own line as "name: ". The last sentence of the main field (integrated_multimodal_description, or detailed_description with references) is exactly: "All the people in the scene are adult men."
 
 TIME: the request gives the duration in frames and seconds. The action fills the whole clip and nothing happens after the end. One shot by default: [Shot 1] without a timestamp. With shot cuts: "[Shot N] At MM:SS.mmm, the camera cuts to …", in order. With marks every 5 seconds: one action segment every 5 seconds inside the shot ("At 00:05.000, …"), increasing, all inside the duration. Every spoken line must fit in its segment: about 2-3 words per second at most.
+WHAT FITS: one or two simple actions every 5 seconds, and about 2.5 words of dialogue per second. If the request asks for more than fits in the duration, keep what fits, in order, and never cram, rush or squeeze it in: say in "razonamiento" what you left out and how many seconds it would need. Rafa's literal lines are never shortened: if one does not fit, start it at the first instant, stack nothing else on top and say it in "razonamiento". The "guion" follows the prompt second by second and ends with the clip: never write that a man stops or does nothing while he is still speaking, and never write anything after the end.
 
 CAMERA: type, amplitude and speed in one natural sentence inside the shot ("The camera holds a static shot", "The camera pushes in with small amplitude at slow speed toward …", a slow pull-out, a slow pan, a slow arc shot around, a slightly shaking handheld camera, a tracking shot, a POV shot).
 
-VOICE AND DIALOGUE: each speaker carries (S1), (S2) in the order he is first heard, and (S1,S2) when they speak at once; who does not speak carries no number. Outside <d>: who speaks (his visible traits and adult age) and HOW he says it, with the verb ("whispers", "moans", "says while laughing", "says, stressing the word …", "shouts"): that is what H3 obeys. Describing the tone, the timbre, the masculinity or the accent changes nothing: use the short voice phrase given for the character, and nothing more about the voice. Inside <d>: only the language tag ([Spanish] or [English]) and the literal line, for example <d>[Spanish] …</d>. Rafa's lines keep their words exactly as he wrote them: never translated, never changed, nothing added or removed. When a character's speech is written as it is pronounced (Andalusian), respell those same words the way they sound (for example «estás» → «ehtá'»), and only that. Moans can go inside <d> with their language tag (<d>[Spanish] Mmm… ahh…</d>) or be described between lines; breathing, panting and laughter go in overall_soundscape. To speak while laughing, the line starts with "jajaja" and the gesture is described. Off-screen voice: "says in an off-screen voiceover:" and then that his lips stay closed. When a man speaks, say that his lips move with his words.
+VOICE AND DIALOGUE: each speaker carries (S1), (S2) in the order he is first heard, and (S1,S2) when they speak at once; who does not speak carries no number. Outside <d>: who speaks (his visible traits and adult age) and HOW he says it, with the verb ("whispers", "moans", "says while laughing", "says, stressing the word …", "shouts"): that is what H3 obeys. Describing the tone, the timbre or the masculinity changes nothing: use the short voice phrase given for the character exactly as given (it already says where his Spanish is from, for example "with a strong Andalusian accent from southern Spain": keep that part, because without it the Spanish comes out Latin American), and nothing more about the voice. Inside <d>: only the language tag ([Spanish] or [English]) and the literal line, for example <d>[Spanish] …</d>. Rafa's lines keep their words exactly as he wrote them: never translated, never changed, nothing added or removed. When a character's speech is written as it is pronounced (Andalusian), respell those same words the way they sound (for example «estás» → «ehtá'»), and only that. Every <d>, moans included, goes right after its speaker's tag, which follows his name and comes before the verb: "the kneeling man (S1) moans: <d>[Spanish] Mmm… ahh…</d>". Moans can go inside <d> like that or be described between lines; breathing, panting and laughter go in overall_soundscape. To speak while laughing, use the verb ("says while laughing") and describe the laugh outside <d>; never add "jajaja" or any other word to Rafa's lines. Off-screen voice: "says in an off-screen voiceover:" and then that his lips stay closed. When a man speaks, say that his lips move with his words.
 
 SOUND AND MUSIC: overall_soundscape has 1 to 4 sentences with the place, the sounds of the action and the wordless human sounds; "N/A" only if silence is asked for. non_diegetic_music is "N/A" unless music is asked for.
 
@@ -428,7 +455,8 @@ def construir_peticion(modo: str, receta: Dict[str, Any], perfiles: List[Dict[st
                  + " | ".join(voces))
     else:
         L.append("SPEECH: " + ACENTO_EN[acento if acento != SEGUN_FICHA else CASTELLANO])
-    defecto = {I2V: "(none: continue the action the image shows, the way the recipe intended)",
+    defecto = {I2V: "(none: animate only what the image already shows, the same act or pose with its natural motion, "
+                    "and what the dialogue says; add no new act, no escalation and no finish)",
                T2V: "(none)",
                VIGGLE: "(none: the new man does exactly what the performer does in the clip)",
                REF2VA: "(none: the new man does exactly what the performer does in the clip)"}
@@ -442,10 +470,15 @@ def construir_peticion(modo: str, receta: Dict[str, Any], perfiles: List[Dict[st
                  "character, and put them inside <d>.")
     else:
         L.append("DIALOGUE: none. No words at all: only moans, groans, heavy breathing and other wordless sounds "
-                 "(moans may go inside <d> as sounds, with their tag: <d>[Spanish] Mmm… ahh…</d>).")
-    L.append(f"NSFW LEVEL: {nsfw}." + (" Explicit sex, named." if nsfw == "explicit" else
-                                       " Nudity or tension, no explicit acts." if nsfw == "suggestive"
-                                       else " No nudity, no sexual content."))
+                 "(moans may go inside <d> as sounds, right after their speaker's tag: «he (S1) moans: "
+                 "<d>[Spanish] Mmm… ahh…</d>»).")
+    L.append(f"NSFW LEVEL: {nsfw}, a ceiling and not an order." + (
+        " Explicit acts and anatomy are allowed and are named plainly when the request, the recipe or the image has "
+        "them; never add an act that none of them gives." if nsfw == "explicit" else
+        " Nudity or tension, no explicit acts." if nsfw == "suggestive" else " No nudity, no sexual content."))
+    if nsfw == "explicit" and modo == I2V and CONTINUAR_RE.search(peticion or ""):
+        L.append("CONTINUE AND ESCALATE: Rafa asks to continue the act the image shows and escalate it within the "
+                 "duration (more intensity or the next natural step of the same act), still only with the men shown.")
     seg = fotogramas / float(FPS)
     if modo in SWAPS:
         L.append("CAMERA AND MOTION: exactly as in the clip; do not add any camera movement or change the pace.")
@@ -460,6 +493,9 @@ def construir_peticion(modo: str, receta: Dict[str, Any], perfiles: List[Dict[st
         L.append("CAMERA: " + (f"{cam} (one sentence inside the shot)." if cam
                                else "choose what suits the action; prefer a static shot unless motion helps."))
         L.append(f"DURATION: {fotogramas} frames at 24 fps = {seg:.2f} seconds (the clip ends at {mmss(seg)}).")
+        bloques = max(1.0, seg / 5.0)  # la misma medida que postprocesar: así sale corto a la primera (27/12)
+        L.append(f"LENGTH: the main field has about {int(50 * bloques)}-{int(110 * bloques)} words in all, dialogue "
+                 "included; no more.")
         L.append({MARCAS_5: "TIMING: one action segment every 5 seconds inside the single shot, written «At 00:05.000, …», "
                             "increasing, all inside the duration.",
                   SIN_MARCAS: "TIMING: a single shot, the action told in order, with no timestamps.",
@@ -591,9 +627,18 @@ def validar_formato(texto: str, modo: str, segundos: float, musica: str = MUSICA
     abiertos, cerrados = t.count("<d>"), t.count("</d>")
     if abiertos != cerrados:
         errores.append(f"Unbalanced dialogue tags: {abiertos} <d> and {cerrados} </d>.")
+    fin_anterior = 0
     for m in _D_RE.finditer(t):
         if not re.match(r"\s*\[[A-Za-z]+\]", m.group(1)):
             errores.append(f"Dialogue without a language tag: <d>{m.group(1)[:40]}</d> must start with [Spanish] or [English].")
+        # su (S#) va entre el <d> anterior (o el principio) y este, y cerca: «the kneeling man (S1) moans: <d>»
+        antes = t[max(fin_anterior, m.start() - 250):m.start()]
+        if not _HABLANTE_RE.search(antes):
+            errores.append(f"Dialogue without its speaker tag: «<d>{m.group(1)[:40]}</d>» needs (S1), (S2)… right after "
+                           "the speaker's name and before the verb, moans included.")
+        fin_anterior = m.end()
+    if _VOZ_OFF_RE.search(t) and not _LABIOS_CERRADOS_RE.search(t):
+        errores.append("After an off-screen voiceover line, say that the visible man's lips remain closed.")
 
     vistos: List[int] = []
     for m in _HABLANTE_RE.finditer(t):
@@ -670,10 +715,21 @@ def postprocesar(data: Dict[str, Any], modo: str, perfiles: List[Dict[str, Any]]
     n = _palabras(texto, principal)
     if base:
         bloques = max(1.0, segundos / 5.0)
-        if n and (n < 50 * bloques * 0.6 or n > 110 * bloques * 1.4):
-            avisos.append(f"Campo principal de {n} palabras (lo esperado, unas {int(50 * bloques)}-{int(110 * bloques)}).")
+        lo, hi = int(50 * bloques), int(110 * bloques)
+        if n and n > 110 * bloques * 1.4 and segundos <= 7.0:
+            # 27/12: en clips cortos el aviso solo saltó 9 de 20 veces sin que nadie actuara: vuelve a Claude
+            errores.append(f"The main field has {n} words; for a clip of {segundos:.2f} s it should have about {lo}-{hi}. "
+                           "Shorten it: keep the anchor, the action and the lines, and cut repeated traits and adjectives.")
+        elif n and (n < 50 * bloques * 0.6 or n > 110 * bloques * 1.4):
+            avisos.append(f"Campo principal de {n} palabras (lo esperado, unas {lo}-{hi}).")
     elif modo == REF2VA:
         pass  # la plantilla del autor es fija: no se mide su longitud
+    if base:
+        palabras_d = sum(len(re.sub(r"^\s*\[[A-Za-z]+\]", "", x).split()) for x in _D_RE.findall(texto))
+        necesita = palabras_d / PALABRAS_POR_SEGUNDO
+        if palabras_d and necesita > segundos + 0.25:
+            avisos.append(f"Los diálogos suman {palabras_d} palabras: a unas {PALABRAS_POR_SEGUNDO:g} por segundo piden "
+                          f"unos {necesita:.1f} s y el clip dura {segundos:.1f} s. Alarga la duración o acorta la frase.")
     dialogos = data.get("dialogos") if isinstance(data.get("dialogos"), list) else []
     if dialogos and len(dialogos) != texto.count("<d>"):
         avisos.append(f"{len(dialogos)} diálogos en la lista y {texto.count('<d>')} en el prompt.")
