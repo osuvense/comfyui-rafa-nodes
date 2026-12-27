@@ -436,6 +436,69 @@ out, fake = run([JH(BUENO)], imagen_final=img2)
 check(out[0].startswith(rv.primera_linea(rv.L2VA, 243 / 24)) and "LAST frame" in fake.calls[0]["messages"][0]["content"][-1]["text"],
       out[0][:120])
 
+# 27/12: reutilizar el último prompt sin llamar a la API, independiente de la Puerta
+it = rv.RafaPromptVideo.INPUT_TYPES()
+check(list(it["optional"])[-1] == "reutilizar" and it["optional"]["reutilizar"][1]["default"] == rv.NO_REUTILIZAR
+      and it["hidden"] == {"grafo": "PROMPT", "uid": "UNIQUE_ID"}, "reutilizar al final y entradas ocultas")
+
+
+def grafo_con_puerta(modo_puerta, aprobado, uid="6"):
+    return {uid: {"class_type": "RafaPromptVideo", "inputs": {}},
+            "9": {"class_type": "PromptApprovalGate",
+                  "inputs": {"prompt": [uid, 0], "mode": modo_puerta, "approved_text": aprobado}}}
+
+
+check(rv.puerta_de(grafo_con_puerta("revisar y editar", "X"), "6") == ("revisar y editar", "X"), "puerta_de")
+check(rv.puerta_de(grafo_con_puerta("revisar y editar", "X"), "7") == ("", ""), "puerta de otro nodo")
+check(rv.puerta_de(None, "6") == ("", ""), "sin grafo")
+rv.RafaPromptVideo._ULTIMO.clear()
+# 1) una pasada normal guarda la salida del nodo
+out, fake = run([JH(BUENO)], uid="6", grafo=grafo_con_puerta("revisar y editar", ""))
+check(len(fake.calls) == 1 and rv.RafaPromptVideo._ULTIMO["6"]["prompt_h3"] == BUENO
+      and rv.RafaPromptVideo._ULTIMO["6"]["fotogramas"] == 243, "guarda la última salida")
+regs = [json.loads(l) for l in open(os.path.join(REG_DIR, "prompt_video.jsonl"))]
+check(regs[-1]["fotogramas"] == 243, "registro con fotogramas")
+# 2) reutilizar con la Puerta guardando el texto retocado: sale el retocado, sin API
+RETOCADO = BUENO.replace("strokes his belly slowly", "strokes his chest slowly")
+out, fake = run([], uid="6", grafo=grafo_con_puerta("seguir sin parar (prompt nuevo)", RETOCADO),
+                reutilizar=rv.SI_REUTILIZAR)
+check(len(fake.calls) == 0 and out[0] == RETOCADO and out[2] == 243 and "no corresponde" in out[3]
+      and "no llama a la API" in out[4], out)
+# 3) reutilizar sin texto en la Puerta: la última salida del nodo, con su guion
+out, fake = run([], uid="6", grafo=grafo_con_puerta("revisar y editar", ""), reutilizar=rv.SI_REUTILIZAR)
+check(len(fake.calls) == 0 and out[0] == BUENO and out[3].startswith("0-10"), out[3])
+# 4) otra duración: aviso de que los tiempos no se ajustan
+out, fake = run([], uid="6", reutilizar=rv.SI_REUTILIZAR, duracion_s=5.0)
+check(out[2] == 124 and "no se ajustan" in out[4], out[4])
+# 5) la Puerta en producción: el nodo no llama a la API aunque «reutilizar» esté en «no»
+out, fake = run([JH(BUENO)], uid="6", grafo=grafo_con_puerta("produccion (bucle)", RETOCADO))
+check(len(fake.calls) == 0 and out[0] == RETOCADO and "produccion (bucle)" in out[4], out[4])
+# 6) tras reiniciar ComfyUI (memoria vacía), del registro
+rv.RafaPromptVideo._ULTIMO.clear()
+out, fake = run([], uid="6", reutilizar=rv.SI_REUTILIZAR)
+check(len(fake.calls) == 0 and out[0] == regs[-1]["prompt_h3"], "del registro")
+# 7) nada que reutilizar
+os.rename(os.path.join(REG_DIR, "prompt_video.jsonl"), os.path.join(REG_DIR, "prompt_video.jsonl.bak"))
+try:
+    run([], uid="6", reutilizar=rv.SI_REUTILIZAR)
+    check(False, "debía fallar sin prompt anterior")
+except ValueError as e:
+    check("No hay ningún prompt anterior" in str(e), str(e))
+os.rename(os.path.join(REG_DIR, "prompt_video.jsonl.bak"), os.path.join(REG_DIR, "prompt_video.jsonl"))
+# 8) un reutilizado con términos prohibidos no sale
+try:
+    run([], uid="6", grafo=grafo_con_puerta("seguir sin parar (prompt nuevo)", BUENO.replace("older man", "young man")),
+        reutilizar=rv.SI_REUTILIZAR)
+    check(False, "debía bloquear")
+except RuntimeError as e:
+    check("bloqueado" in str(e), str(e))
+# 9) la caché de ComfyUI se entera si retocas el texto guardado en la Puerta
+h1 = rv.RafaPromptVideo.IS_CHANGED(reutilizar=rv.SI_REUTILIZAR, grafo=grafo_con_puerta("revisar y editar", "A"), uid="6")
+h2 = rv.RafaPromptVideo.IS_CHANGED(reutilizar=rv.SI_REUTILIZAR, grafo=grafo_con_puerta("revisar y editar", "B"), uid="6")
+h3 = rv.RafaPromptVideo.IS_CHANGED(reutilizar=rv.NO_REUTILIZAR, grafo=grafo_con_puerta("revisar y editar", "A"), uid="6")
+h4 = rv.RafaPromptVideo.IS_CHANGED(reutilizar=rv.NO_REUTILIZAR, grafo=grafo_con_puerta("revisar y editar", "B"), uid="6")
+check(h1 != h2 and h3 == h4, "IS_CHANGED con reutilizar")
+
 # Prompt Studio registra la receta al generar
 before = sum(1 for _ in open(REG))
 base_t.run_node([base_t.J("[P1] lying on a bed.")])

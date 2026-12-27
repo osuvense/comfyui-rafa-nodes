@@ -40,6 +40,12 @@ v2.1 (27/12/2026, tras puntuar el bloque P):
   devuelve el prompt largo para acortarlo.
 - Vuelve a Claude un <d> sin su (S#) o una voz en off sin «lips remain closed».
 - Modelo por defecto: claude-opus-5-5 (Sonnet 5.5 se quedó corto en las pruebas del 25/12).
+v2.2 (27/12/2026, Rafa probándolo en el pod: «deben ser independientes»):
+- «reutilizar» (al final de las opcionales): «sí» saca el último prompt que salió por la Puerta
+  (su approved_text, leído del grafo de la cola; si no hay, la última salida del nodo o del
+  registro) sin llamar a la API. Con la Puerta en «produccion (bucle)» tampoco la llama: antes
+  pedía un prompt nuevo en cada pasada y la Puerta lo tiraba.
+- La Puerta tiene «seguir sin parar (prompt nuevo)» para lo contrario: prompt nuevo, sin pararse.
 
 Lógica en funciones sin ComfyUI (construir_*, validar_formato, ...) para la app.
 """
@@ -92,6 +98,12 @@ ACENTO_VOZ = {
     INGLES: "",
 }
 PALABRAS_POR_SEGUNDO = 2.5  # 0,4 s por palabra (perfil h3_10eros, medido el 23/12)
+# Reutilizar el prompt de la vez anterior sin llamar a la API (Rafa, 27/12: imágenes parecidas con el mismo prompt;
+# independiente de si la Puerta se para a revisar o sigue sin parar)
+NO_REUTILIZAR = "no: prompt nuevo (llama a la API)"
+SI_REUTILIZAR = "sí: el último que salió (sin API)"
+REUTILIZAR = [NO_REUTILIZAR, SI_REUTILIZAR]
+PUERTA_PROD = "produccion (bucle)"  # el modo de la Puerta que emite el ya aprobado (prompt_approval_gate.MODE_PROD)
 CONTINUAR_RE = re.compile(r"\bcontin[uú]a\w*\s+y\s+escal\w*", re.I)
 
 CAMARAS = ["fija", "auto", "push-in lento", "pull-out lento", "paneo lento", "órbita lenta", "mano", "seguimiento", "POV"]
@@ -672,6 +684,40 @@ def validar_formato(texto: str, modo: str, segundos: float, musica: str = MUSICA
     return t, errores, avisos
 
 
+def puerta_de(grafo: Any, uid: Any) -> Tuple[str, str]:
+    """(modo, approved_text) de la Puerta que recibe el prompt_h3 de este nodo, leídos del grafo de la cola."""
+    if not isinstance(grafo, dict) or uid is None:
+        return "", ""
+    for n in grafo.values():
+        if not isinstance(n, dict) or n.get("class_type") != "PromptApprovalGate":
+            continue
+        ins = n.get("inputs") or {}
+        p = ins.get("prompt")
+        if isinstance(p, (list, tuple)) and len(p) >= 2 and str(p[0]) == str(uid) and str(p[1]) == "0":
+            return str(ins.get("mode") or ""), str(ins.get("approved_text") or "")
+    return "", ""
+
+
+def ultimo_registrado(modo: str) -> Optional[Dict[str, Any]]:
+    """La última salida apuntada en <recetas>/prompt_video.jsonl para este modo (tras reiniciar ComfyUI)."""
+    try:
+        ruta = os.path.join(rr.recetas_dir(), "prompt_video.jsonl")
+        if not os.path.isfile(ruta):
+            return None
+        with open(ruta, encoding="utf-8") as fh:
+            lineas = fh.readlines()[-200:]
+        for l in reversed(lineas):
+            try:
+                d = json.loads(l)
+            except Exception:
+                continue
+            if d.get("modo") == modo and str(d.get("prompt_h3") or "").strip():
+                return d
+    except Exception as e:
+        print(f"{LOG} no pude leer el registro de prompts: {e}")
+    return None
+
+
 def montar_negativo(extra: str) -> str:
     extra = (extra or "").strip().strip(",")
     vistos = {x.strip().lower() for x in re.split(r"[,，]", extra) if x.strip()}
@@ -939,7 +985,14 @@ class RafaPromptVideo:
                 "api_key": ("STRING", {"default": "", "tooltip": "Vacío = ANTHROPIC_API_KEY."}),
                 "modelo_claude": ("STRING", {"default": MODELO_DEFECTO}),
                 "extra": ("STRING", {"multiline": True, "default": ""}),
+                # Al final, para que los flujos guardados antes no corran sus valores (27/12/2026)
+                "reutilizar": (REUTILIZAR, {"default": NO_REUTILIZAR,
+                                            "tooltip": "«sí»: no llama a la API y saca el último prompt que salió por la "
+                                                       "Puerta (con tus retoques), para imágenes parecidas. La duración la "
+                                                       "pone este nodo; el texto no se adapta a la imagen nueva. Con la "
+                                                       "Puerta en «produccion (bucle)» tampoco llama a la API."}),
             },
+            "hidden": {"grafo": "PROMPT", "uid": "UNIQUE_ID"},
         }
 
     RETURN_TYPES = ("STRING", "STRING", "INT", "STRING", "STRING")
@@ -948,9 +1001,14 @@ class RafaPromptVideo:
     CATEGORY = "rafa/video"
 
     @classmethod
-    def IS_CHANGED(cls, modo=I2V, perfil_video=AUTO, personajes="", **kwargs):
+    def IS_CHANGED(cls, modo=I2V, perfil_video=AUTO, personajes="", reutilizar=NO_REUTILIZAR, grafo=None, uid=None,
+                   **kwargs):
         # El resto de entradas ya entra en la caché de ComfyUI; aquí, el contenido de los perfiles.
         h = hashlib.sha256()
+        # Reutilizando, lo que se saca es el texto guardado en la Puerta: si lo retocas, el nodo tiene que enterarse
+        modo_p, aprobado = puerta_de(grafo, uid)
+        if reutilizar == SI_REUTILIZAR or modo_p == PUERTA_PROD:
+            h.update(("reutilizar::" + aprobado).encode("utf-8"))
         h.update((rps._read(os.path.join("video", perfil_de(modo, perfil_video) + ".md")) or "<missing>").encode("utf-8"))
         # Todas las fichas de personaje: los de la receta solo se saben al ejecutar (revisor, 25/12/2026)
         for pid in rps._list_ids("personajes"):
@@ -998,19 +1056,66 @@ class RafaPromptVideo:
                                                nsfw, fotogramas, tiempos, musica, a_quien, audio_clip, transcripcion,
                                                muestras, n_refs, boca, extra, sub)}
 
+    # La última salida de cada nodo (por su id en el grafo), para reutilizarla sin la API mientras ComfyUI siga vivo
+    _ULTIMO: Dict[str, Dict[str, Any]] = {}
+
+    def reutilizar_ultimo(self, modo, duracion_s, clip_guia, aprobado, uid, por_produccion=False):
+        """Sin llamar a la API: el último prompt que salió por la Puerta (con los retoques de Rafa) o, si no hay
+        Puerta, la última salida de este nodo (en memoria o en el registro)."""
+        previo = self._ULTIMO.get(str(uid)) if uid is not None else None
+        if previo is None or previo.get("modo") != modo:
+            previo = ultimo_registrado(modo)
+        texto = (aprobado or "").strip()
+        fuente = "el último que salió por la Puerta"
+        if not texto and previo:
+            texto = str(previo.get("prompt_h3") or "").strip()
+            fuente = "la última salida de este nodo"
+        if not texto:
+            raise ValueError("No hay ningún prompt anterior que reutilizar: genera uno con «reutilizar» en «no».")
+        bloqueados = terminos_bloqueados(texto)
+        if bloqueados:
+            raise RuntimeError("Prompt bloqueado (regla del project): contiene " + ", ".join(bloqueados) + ". No se emite.")
+        if modo in SWAPS:
+            if clip_guia is None:
+                raise ValueError("El swap necesita el clip guía conectado en «clip_guia».")
+            fotogramas = en_rejilla_abajo(int(clip_guia.shape[0]))
+        else:
+            fotogramas = fotogramas_h3(duracion_s)
+        mismo = bool(previo) and str(previo.get("prompt_h3") or "").strip() == texto
+        guion = str(previo.get("guion") or "") if mismo else (
+            "(Prompt reutilizado y retocado en la Puerta: el guion de la primera vez ya no corresponde.)")
+        negativo = str(previo.get("negativo") or "") if mismo and previo.get("negativo") else montar_negativo("")
+        avisos = []
+        f_previo = previo.get("fotogramas") if mismo else None
+        if f_previo and int(f_previo) != fotogramas:
+            avisos.append(f"El prompt reutilizado se escribió para {f_previo} fotogramas y ahora son {fotogramas}: sus "
+                          "tiempos no se ajustan. Para otra duración, pon «reutilizar» en «no».")
+        motivo = ("La Puerta está en «produccion (bucle)», que emite el prompt ya aprobado: el nodo no llama a la API."
+                  if por_produccion else "Reutilizado: el nodo no llama a la API.")
+        info = (("AVISOS:\n" + "\n".join("- " + a for a in avisos) + "\n\n----\n\n") if avisos else "") + (
+            f"{motivo} Saca {fuente}. El texto no se adapta a la imagen nueva: para una imagen distinta, «reutilizar» "
+            f"en «no».\n\n----\n\n{fotogramas} fotogramas ({mmss(fotogramas / float(FPS))})")
+        print(f"{LOG} reutilizado sin API ({fuente}), {fotogramas} fotogramas")
+        return (texto, negativo, fotogramas, guion, info)
+
     def generar(self, modo, peticion, dialogo, hablar, acento, camara, intensidad, nsfw, duracion_s, tiempos, musica,
                 creatividad, seed, imagen=None, receta="", imagen_final=None, clip_guia=None, fps=24.0, ref_1=None,
                 ref_2=None, ref_3=None, ref_4=None, a_quien="", personajes="", audio_clip=CONSERVAR, transcripcion="",
-                boca="", perfil_video=AUTO, api_key="", modelo_claude=MODELO_DEFECTO, extra=""):
+                boca="", perfil_video=AUTO, api_key="", modelo_claude=MODELO_DEFECTO, extra="",
+                reutilizar=NO_REUTILIZAR, grafo=None, uid=None):
+        entrada = " ".join(str(x or "") for x in (peticion, dialogo, extra, a_quien, transcripcion))
+        if terminos_bloqueados(entrada):
+            raise ValueError("La petición contiene términos prohibidos (regla del project): "
+                             + ", ".join(terminos_bloqueados(entrada)) + ". Usa man / adult man.")
+        modo_puerta, aprobado = puerta_de(grafo, uid)
+        if reutilizar == SI_REUTILIZAR or modo_puerta == PUERTA_PROD:
+            return self.reutilizar_ultimo(modo, duracion_s, clip_guia, aprobado, uid, modo_puerta == PUERTA_PROD
+                                          and reutilizar != SI_REUTILIZAR)
         if rps.anthropic is None:
             raise RuntimeError("Falta el SDK anthropic (requirements.txt del repo)")
         key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
         if not key:
             raise ValueError("No hay API key: ANTHROPIC_API_KEY o el input api_key.")
-        entrada = " ".join(str(x or "") for x in (peticion, dialogo, extra, a_quien, transcripcion))
-        if terminos_bloqueados(entrada):
-            raise ValueError("La petición contiene términos prohibidos (regla del project): "
-                             + ", ".join(terminos_bloqueados(entrada)) + ". Usa man / adult man.")
         if modo == T2V and not (peticion or "").strip():
             raise ValueError("En texto a vídeo hace falta la petición: qué pasa, dónde y con quién.")
         if modo in SWAPS and clip_guia is None:
@@ -1080,7 +1185,10 @@ class RafaPromptVideo:
             raise RuntimeError("Prompt bloqueado (regla del project): contiene " + ", ".join(res["bloqueados"])
                                + ". No se emite.")
         avisos = prep["avisos"] + res["avisos"] + [f"Formato sin arreglar: {e}" for e in res["errores"]]
-        registrar_prompts(prep["receta"], seed, modo, model, res, avisos)
+        registrar_prompts(prep["receta"], seed, modo, model, res, avisos, prep["fotogramas"])
+        if uid is not None:
+            self._ULTIMO[str(uid)] = {"modo": modo, "prompt_h3": res["prompt_h3"], "guion": res["guion"],
+                                      "negativo": res["negativo"], "fotogramas": prep["fotogramas"]}
         partes = []
         if avisos:
             partes.append("AVISOS:\n" + "\n".join("- " + a for a in avisos))
@@ -1096,11 +1204,11 @@ class RafaPromptVideo:
 
 
 def registrar_prompts(receta: Dict[str, Any], seed: Any, modo: str, modelo: str, res: Dict[str, Any],
-                      avisos: List[str]) -> Optional[str]:
+                      avisos: List[str], fotogramas: Optional[int] = None) -> Optional[str]:
     """Apunta cada salida de «Prompt de vídeo» en <recetas>/prompt_video.jsonl."""
     import time
     fila = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "imagen": (receta or {}).get("archivo", ""), "seed": seed,
-            "modo": modo, "modelo": modelo, "prompt_h3": res.get("prompt_h3"), "guion": res.get("guion"),
+            "modo": modo, "modelo": modelo, "fotogramas": fotogramas, "prompt_h3": res.get("prompt_h3"), "guion": res.get("guion"),
             "negativo": res.get("negativo"), "dialogos": res.get("dialogos"), "accion_vista": res.get("accion_vista"),
             "avisos": avisos}
     try:

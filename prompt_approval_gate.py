@@ -22,6 +22,15 @@ DOS MODOS (widget `mode`):
   aprobado) y deja correr la inferencia. Con Auto Queue nativo de ComfyUI + el seed del
   KSampler en randomize, genera imágenes en bucle sin parar y sin tocar el generador.
 
+- "seguir sin parar (prompt nuevo)" (27/12/2026, Rafa: «deben ser independientes») → NO
+  pausa y deja pasar el prompt QUE LLEGA, el nuevo de cada imagen. Es el que hacía falta en
+  vídeo: cambiar de imagen sin escribir nada y que Claude escriba el suyo, sin pararse.
+
+En los dos modos que dejan pasar algo (revisar y sin parar), lo emitido vuelve al widget
+`approved_text` (salida «ui» + onExecuted del JS): así el último prompt que salió queda
+guardado en el nodo, y «Prompt de vídeo (Rafa)» lo puede reutilizar sin llamar a la API
+(su entrada «reutilizar»; con la Puerta en producción, el nodo tampoco llama a la API).
+
 POR QUÉ UN NODO APARTE Y NO DENTRO DEL GENERADOR:
 El ClaudePromptGenerator cachea por hash de sus inputs (IS_CHANGED, fix c585c34): si nada
 cambia NO re-llama a la API. Meter aquí un toggle de aprobación DENTRO del generador
@@ -61,7 +70,8 @@ WAIT_TICK_SECONDS = 0.3
 # Etiquetas de modo (deben coincidir EXACTAS con las del dropdown y el JS)
 MODE_REVIEW = "revisar y editar"
 MODE_PROD = "produccion (bucle)"
-MODES = [MODE_REVIEW, MODE_PROD]
+MODE_AUTO = "seguir sin parar (prompt nuevo)"
+MODES = [MODE_REVIEW, MODE_AUTO, MODE_PROD]
 
 
 def _block(msg):
@@ -103,10 +113,11 @@ class PromptApprovalGate:
                 "mode": (MODES, {
                     "default": MODE_REVIEW,
                     "tooltip": (
-                        "revisar y editar → pausa, abre el modal, editas y apruebas (corre 1 "
-                        "imagen con el prompt aprobado). produccion (bucle) → no pausa, emite el "
-                        "prompt ya aprobado; con Auto Queue + seed del KSampler en randomize "
-                        "generas en bucle sin re-pedir a la API ni pararte."
+                        "revisar y editar → pausa, editas y apruebas (corre 1 imagen con el prompt "
+                        "aprobado). seguir sin parar (prompt nuevo) → no pausa y deja pasar el prompt "
+                        "que llega, el de cada imagen. produccion (bucle) → no pausa y emite el ya "
+                        "aprobado; con Auto Queue + seed del KSampler en randomize generas en bucle "
+                        "sin re-pedir a la API ni pararte."
                     )
                 }),
             },
@@ -137,6 +148,8 @@ class PromptApprovalGate:
         if mode == MODE_PROD:
             import hashlib
             return hashlib.sha256(("prod::" + (approved_text or "")).encode("utf-8")).hexdigest()
+        if mode == MODE_AUTO:
+            return "auto"  # se re-ejecuta cuando cambia el prompt que llega (la caché de ComfyUI ya lo mira)
         return float("nan")
 
     # ----------------------------------------------------------
@@ -157,6 +170,13 @@ class PromptApprovalGate:
                     "'revisar y editar', aprueba un prompt y vuelve a producción."
                 )
             return (text, negative, clip_l, t5xxl)
+
+        # ---- Modo sin parar: deja pasar el prompt que llega (el nuevo de cada imagen) ----
+        if mode == MODE_AUTO:
+            text = (prompt or "").strip() or (approved_text or "").strip()
+            if not text:
+                return _block("PromptApprovalGate: no llega ningún prompt y no hay ninguno aprobado.")
+            return {"ui": {"approved_text": [text]}, "result": (text, negative, clip_l, t5xxl)}
 
         # ---- Modo revisar: pausa, modal de edición, emite el texto editado ----
         incoming = prompt if prompt is not None else (approved_text or "")
@@ -190,7 +210,7 @@ class PromptApprovalGate:
                 raise mm.InterruptProcessingException()
 
             edited = result.get("prompt", incoming)
-            return (edited, negative, clip_l, t5xxl)
+            return {"ui": {"approved_text": [edited]}, "result": (edited, negative, clip_l, t5xxl)}
         finally:
             with cls._lock:
                 cls._pending.pop(node_id, None)

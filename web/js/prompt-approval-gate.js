@@ -9,7 +9,8 @@
 //
 // El texto aprobado queda en `approved_text`, que es lo que emite el modo "produccion
 // (bucle)". El backend no cambia respecto a la versión con modal: misma pausa real
-// (threading.Event) y misma ruta de resume.
+// (threading.Event) y misma ruta de resume. Desde el 27/12/2026 lo que sale en
+// "revisar" y en "seguir sin parar" también vuelve a `approved_text` (onExecuted).
 //
 // Robustez:
 // - Botón permanente en el nodo; sólo actúa si hay una pausa viva para ese nodo.
@@ -103,6 +104,23 @@ app.registerExtension({
             // Botón inline de aprobación. No se serializa en el workflow.
             node._rafaApproveBtn = node.addWidget("button", LABEL_IDLE, null, () => approve(node));
             node._rafaApproveBtn.serialize = false;
+        };
+
+        // 27/12/2026: el backend devuelve en «ui» el prompt que acaba de emitir (revisar o sin
+        // parar). Se guarda en approved_text: es lo que reutiliza «Prompt de vídeo (Rafa)».
+        const onExecuted = nodeType.prototype.onExecuted;
+        nodeType.prototype.onExecuted = function (message) {
+            onExecuted?.apply(this, arguments);
+            const t = message?.approved_text;
+            const text = Array.isArray(t) ? t.join("") : t;
+            if (typeof text === "string" && text.length) {
+                const w = getWidget(this, "approved_text");
+                if (w) {
+                    w.value = text;
+                    if (w.inputEl) w.inputEl.value = text;
+                }
+                this.setDirtyCanvas?.(true, true);
+            }
         };
     },
 
