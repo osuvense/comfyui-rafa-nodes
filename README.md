@@ -72,6 +72,15 @@ Para animar una imagen que ya gusta, o meter a un personaje en un clip, sin escr
   - Valores por defecto (Rafa, 25/12/2026): sin diálogo escrito, solo gemidos y respiración; acento según la ficha; en el swap con Viggle se queda el sonido del clip; sin música. Modelo de Claude por defecto: `claude-sonnet-5-5`.
 
 
+## Cargar modelo sin carga dinámica (Rafa) (31/12/2026)
+
+- **Cargar modelo sin carga dinámica (Rafa)** (`RafaCargarModeloSinDinamica`, `rafa_cargar_modelo.py`): el «Load Diffusion Model» (UNETLoader) de siempre, con los mismos widgets en el mismo orden (`unet_name`, `weight_dtype`), pero ese modelo se carga sin la carga dinámica de memoria de ComfyUI (dynamic VRAM, comfy-aimdo): como con `--disable-dynamic-vram`, solo para él. El resto de modelos del pod sigue con la carga dinámica y no hay que reiniciar ComfyUI.
+  - **Para qué:** FreeFuse en un pod de la plantilla de vídeo (ComfyUI 0.49.3). Medido el 31/12/2026 en una RTX 5090 con 3 personajes a 1024×1360: con UNETLoader, 20 s por paso y la GPU al 6 %; con este nodo, 0,97 s por paso (12 s la imagen entera con el modelo ya cargado) y la misma escena. Krea 2 sin FreeFuse va igual con los dos (0,3 s por paso) y H3 no cambia (1,65 s por paso antes y después). La causa exacta dentro de la ruta dinámica de la 0.49.3 no está aislada (la 0.34.0 también arranca con la carga dinámica y allí FreeFuse va bien).
+  - **Cómo:** el parámetro oficial `disable_dynamic` de `comfy.sd.load_diffusion_model` (el que usa ComfyUI para TorchCompileModel, el multi-GPU y los hooks). Si la ComfyUI no lo admite, carga igual que UNETLoader. Tras cargar comprueba `is_dynamic()` y lo dice en el registro (aviso si el modelo sigue dinámico).
+  - Para cambiarlo en un flujo: sustituir el nodo «Load Diffusion Model» por este; los valores guardados valen tal cual.
+
+Test local, sin ComfyUI: `python3 tests/test_cargar_modelo.py`.
+
 ## Nodo 1 — Tamaño del nodo (menú contextual)
 
 Añade **"Tamaño del nodo..."** al menú contextual (click derecho) de cualquier nodo.

@@ -12,6 +12,7 @@ Nodos incluidos:
 - RafaElencoLoras:            LoRA y fuerza de cada personaje, para los huecos del Reparto en «auto»
 - RafaCargarReceta:           como Load Image, y además lee del PNG la receta (escena, prompt, personajes) para animarla
 - RafaPromptVideo:            prompt de MiniMax H3 (imagen a vídeo, texto a vídeo y los swaps de Viggle y Ref2VA) desde la imagen o el clip, su receta y las fichas de voz; valida el formato
+- RafaCargarModeloSinDinamica: Load Diffusion Model sin la carga dinámica de memoria, solo para ese modelo (FreeFuse y los flujos de imagen en la plantilla de vídeo)
 - RafaIdeas / RafaElegirIdea: tandas de ideas de escena (Claude) con historial para no repetir y encadenar; selector para la escena
 - ClaudePromptGenerator:      generador de prompts v1 (legacy; lo importa el bot v2)
 - ClaudeDatasetProfiler:      perfilado/auditoría de un dataset (nodo 1 del sistema de captioning post-shift)
@@ -39,6 +40,9 @@ from .rafa_ideas import NODE_DISPLAY_NAME_MAPPINGS as IDEAS_DISPLAY
 from .rafa_video import NODE_CLASS_MAPPINGS as VIDEO_MAPPINGS
 from .rafa_video import NODE_DISPLAY_NAME_MAPPINGS as VIDEO_DISPLAY
 
+from .rafa_cargar_modelo import NODE_CLASS_MAPPINGS as CARGAR_MODELO_MAPPINGS
+from .rafa_cargar_modelo import NODE_DISPLAY_NAME_MAPPINGS as CARGAR_MODELO_DISPLAY
+
 from .claude_prompt_generator import NODE_CLASS_MAPPINGS as CLAUDE_PROMPT_MAPPINGS
 from .claude_prompt_generator import NODE_DISPLAY_NAME_MAPPINGS as CLAUDE_PROMPT_DISPLAY
 
@@ -61,6 +65,7 @@ NODE_CLASS_MAPPINGS = {
     **STUDIO_FF_MAPPINGS,
     **IDEAS_MAPPINGS,
     **VIDEO_MAPPINGS,
+    **CARGAR_MODELO_MAPPINGS,
     **CLAUDE_PROMPT_MAPPINGS,
     **CLAUDE_PROFILER_MAPPINGS,
     **CLAUDE_CAPTION_MAPPINGS,
@@ -75,6 +80,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     **STUDIO_FF_DISPLAY,
     **IDEAS_DISPLAY,
     **VIDEO_DISPLAY,
+    **CARGAR_MODELO_DISPLAY,
     **CLAUDE_PROMPT_DISPLAY,
     **CLAUDE_PROFILER_DISPLAY,
     **CLAUDE_CAPTION_DISPLAY,

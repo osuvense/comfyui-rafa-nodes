@@ -24,7 +24,7 @@ sys.modules.setdefault("folder_paths", types.SimpleNamespace(
     get_input_directory=lambda: tempfile.mkdtemp(), filter_files_content_types=lambda f, t: f,
     get_filename_list=lambda k: [], get_output_directory=lambda: tempfile.mkdtemp()))
 
-import rafa_ideas, rafa_prompt_studio, rafa_prompt_studio_freefuse, rafa_video, rafa_resolution  # noqa: E402
+import rafa_ideas, rafa_prompt_studio, rafa_prompt_studio_freefuse, rafa_video, rafa_resolution, rafa_cargar_modelo  # noqa: E402
 
 WIDGET_TYPES = {"INT", "FLOAT", "STRING", "BOOLEAN"}
 
@@ -51,7 +51,7 @@ def cifras(input_types):
 
 def test_ningun_nodo_dispara_la_migracion():
     malos = []
-    for mod in (rafa_ideas, rafa_prompt_studio, rafa_prompt_studio_freefuse, rafa_video, rafa_resolution):
+    for mod in (rafa_ideas, rafa_prompt_studio, rafa_prompt_studio_freefuse, rafa_video, rafa_resolution, rafa_cargar_modelo):
         for nombre, cls in mod.NODE_CLASS_MAPPINGS.items():
             m, v, f = cifras(cls.INPUT_TYPES())
             if f and m == v:
