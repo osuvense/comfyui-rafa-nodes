@@ -81,6 +81,21 @@ Para animar una imagen que ya gusta, o meter a un personaje en un clip, sin escr
 
 Test local, sin ComfyUI: `python3 tests/test_cargar_modelo.py`.
 
+## Vídeo: swap pintado — Instrucción de la frase, Frase y Prompts (31/12/2026)
+
+Para el flujo «Vídeo · swap pintado»: se pinta el primer fotograma del clip con AnyPaint y la LoRA del personaje, y Viggle Remake hace el vídeo con ese pintado fijado en el fotograma 0. Estos tres nodos (`rafa_swap_pintado.py`, sin API ni dependencias) hacen dentro del grafo lo que en la tanda t3 del 27-28/12/2026 hacía el lanzador en Python, con el mismo texto letra a letra.
+
+- **Instrucción de la frase del swap (Rafa)** (`RafaInstruccionFraseSwap`): sin entradas. Saca la instrucción de t3 para el VLM (Qwen3.5 9B con `TextGenerateV2`, que ve el recorte del actor y tres fotogramas del clip): describir al hombre que se cambia en cuatro líneas, `quien`, `accion`, `cabeza` y `cuerpo`.
+- **Frase del swap (Rafa)** (`RafaFraseSwap`): entra la respuesta del VLM (`texto_vlm`) tal cual, sin `RegexReplace` delante: la limpieza la hace el nodo, línea a línea. Quita las palabras vetadas (young, youth, apparent age y variantes), cambia por «adult» las de menores (boy, teen, kid, lad…; la misma lista que «Vídeo · swap automático»), parte las cuatro líneas (admite viñetas, negritas, tildes y etiquetas en inglés) y recorta `quien` a 12 palabras. Como en t3, solo `accion` es imprescindible: si falta, se queda vacía al limpiarla o copia el ejemplo de la instrucción, para con un error que dice por qué y cómo seguir; si falta `quien`, `cabeza` o `cuerpo`, sigue y lo avisa en el informe (el pintado va sin esa oración, como en t3; `quien` no entra en ningún prompt). Salidas: `frase` (las cuatro líneas limpias; la que falte, solo con su etiqueta), `accion`, `cabeza`, `cuerpo` e `informe`. No hace la comprobación con SAM de t3: el actor sale de la máscara del fotograma 0.
+- **Prompts del swap pintado (Rafa)** (`RafaPromptsSwapPintado`): entran `frase`, `personaje` (Frypex, el de t3: su disparador y descriptor abren los dos prompts), `orientacion` (solo va al informe: en t3 el clip vertical llevó la misma plantilla) y, opcionales, `boca` y `fotogramas`. Salidas:
+  - `prompt_pintado`, para AnyPaint: el personaje, la acción, la cabeza y el cuerpo del VLM, la frase de desnudo y de luz, y al final «All the people in the scene are adult men.».
+  - `prompt_viggle`, para Viggle Remake: sus seis secciones, con la acción del VLM; la frase de adultos cierra `detailed_description`.
+  - `informe`, en español.
+  - **Boca** (opcional): los segundos en que el actor abre o cierra la boca, cada tiempo con su verbo, delante o detrás, y separados por comas, punto y coma, líneas o «y» («1.625 abre, 2.708 cierra, 4.792 abre», «abre 1.625, cierra 2.708»; el orden puede cambiar de un tramo a otro; también MM:SS.mmm, «opens/closes» o la lista de `boca_t3.json`; sin verbo, abre). Si no se sabe de qué tiempo es un verbo («1.625 abre cierra 2.708»), para con un error. Solo cambia el prompt de Viggle y, como en t3, la lista va dos veces. Vacía, no se añade nada. `fotogramas` (124 por defecto, a 24 fps) sirve para comprobar que los tiempos caen dentro del clip.
+  - Si la frase (escrita a mano, por ejemplo) trae una palabra vetada (young, apparent age… o las de menores: boy, teen, kid…), no la limpia: para con un error.
+
+Test local, sin ComfyUI: `python3 tests/test_swap_pintado.py` (con las frases de t3 tienen que salir sus prompts letra a letra).
+
 ## Nodo 1 — Tamaño del nodo (menú contextual)
 
 Añade **"Tamaño del nodo..."** al menú contextual (click derecho) de cualquier nodo.
